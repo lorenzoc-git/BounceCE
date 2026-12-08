@@ -1,0 +1,22 @@
+# CE toolchain build output
+obj/
+bin/
+
+# Generated graphics (from convimg / make gfx)
+src/gfx/*.c
+src/gfx/*.h
+src/gfx/*.8xv
+convimg.yaml.lst
+
+# Local CE toolchain install (do not commit)
+CEdev/
+
+# Editor / OS junk
+*~
+.idea/
+.vs/
+.vscode/
+*.code-workspace
+.DS_Store
+Thumbs.db
+*.log

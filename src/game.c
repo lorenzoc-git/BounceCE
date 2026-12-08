@@ -1,0 +1,733 @@
+#include "bounce.h"
+#include "gfx/gfx.h"
+#include <keypadc.h>
+#include <fileioc.h>
+#include <string.h>
+#include <stdio.h>
+
+#define SAVE_NAME "BounceSV"
+#define SAVE_MAGIC 0xB1
+
+typedef struct {
+    uint8_t magic;
+    uint8_t best_level;
+    int32_t best_score;
+    int8_t saved_valid;
+    int8_t saved_lives;
+    uint8_t saved_rings;
+    uint8_t saved_level;
+    uint8_t saved_size;
+    int32_t saved_score;
+} save_t;
+
+static int state = ST_DISCLAIMER;
+static const char disclaimer[] =
+    "This software is an unofficial, non commercial fan port and is not affiliated with Nokia. "
+    "All rights to the original Bounce game, trademarks, and assets belong exclusively to Nokia. Port made by xxar3on, aka fallback_o9 / idek9909)";
+static int menu_index;
+static int menu_count;
+static int instr_page;
+static bool has_continue;
+static uint8_t best_level = 1;
+static int32_t best_score;
+static bool new_best;
+static int32_t last_score;
+static bool app_running = true;
+static kb_lkey_t prev_keys[8];
+static save_t save;
+
+static void build_menu(void);
+
+static bool just_pressed(kb_lkey_t key)
+{
+    uint8_t group = key >> 8;
+    uint8_t bit = key & 0xFF;
+    bool down = (kb_Data[group] & bit) != 0;
+    bool was = (prev_keys[group] & bit) != 0;
+    return down && !was;
+}
+
+static void store_keys(void)
+{
+    uint8_t i;
+    for (i = 1; i <= 7; i++) {
+        prev_keys[i] = kb_Data[i];
+    }
+}
+
+static void format_pct_u(char *dst, const char *fmt, int value)
+{
+    const char *p = fmt;
+    char *o = dst;
+    while (*p) {
+        if (p[0] == '%' && p[1] == 'U') {
+            o += sprintf(o, "%d", value);
+            p += 2;
+        } else {
+            *o++ = *p++;
+        }
+    }
+    *o = 0;
+}
+
+static void print_centered(const char *s, int y)
+{
+    int w = gfx_GetStringWidth(s);
+    gfx_PrintStringXY(s, (GFX_LCD_WIDTH - w) / 2, y);
+}
+
+void add_score(int amount)
+{
+    g.mScore += amount;
+    g.mPaintUIFlag = true;
+}
+
+void check_records(void)
+{
+    last_score = g.mScore;
+    if (g.mLevelNum > best_level) {
+        best_level = (uint8_t)g.mLevelNum;
+    }
+    if (g.mScore > best_score) {
+        best_score = g.mScore;
+        new_best = true;
+    }
+    save_progress();
+}
+
+void load_progress(void)
+{
+    uint8_t slot = ti_Open(SAVE_NAME, "r");
+    memset(&save, 0, sizeof(save));
+    best_level = 1;
+    best_score = 0;
+    save.saved_valid = GAME_DATA_INVALID;
+    if (slot) {
+        ti_Read(&save, sizeof(save), 1, slot);
+        ti_Close(slot);
+        if (save.magic == SAVE_MAGIC) {
+            best_level = save.best_level ? save.best_level : 1;
+            best_score = save.best_score;
+        }
+    }
+    has_continue = (save.magic == SAVE_MAGIC && save.saved_valid == GAME_DATA_VALID);
+}
+
+void save_progress(void)
+{
+    uint8_t slot = ti_Open(SAVE_NAME, "w");
+    if (!slot) {
+        return;
+    }
+    save.magic = SAVE_MAGIC;
+    save.best_level = best_level;
+    save.best_score = best_score;
+    if (state == ST_PLAYING) {
+        save.saved_valid = GAME_DATA_VALID;
+        save.saved_lives = (int8_t)g.numLives;
+        save.saved_rings = (uint8_t)g.numRings;
+        save.saved_level = (uint8_t)g.mLevelNum;
+        save.saved_size = (uint8_t)g.ball.mBallSize;
+        save.saved_score = g.mScore;
+    }
+    ti_Write(&save, sizeof(save), 1, slot);
+    ti_SetArchiveStatus(true, slot);
+    ti_Close(slot);
+}
+
+void game_reset(int level_num)
+{
+    g.mLevelNum = level_num;
+    g.numRings = 0;
+    g.numLives = 3;
+    g.mScore = 0;
+    g.mLeaveGame = false;
+    g.mOpenExitFlag = false;
+    g.mCheat = false;
+    g.mInvincible = false;
+    g.mCheatSeq = 0;
+    create_new_level();
+}
+
+void game_init(void)
+{
+    tiles_init();
+    load_progress();
+    kb_Scan();
+    store_keys();
+    state = ST_DISCLAIMER;
+    menu_index = 0;
+    build_menu();
+}
+
+static void build_menu(void)
+{
+    has_continue = (save.saved_valid == GAME_DATA_VALID) || (state == ST_PAUSED);
+    menu_count = has_continue ? 4 : 3;
+    if (menu_index >= menu_count) {
+        menu_index = 0;
+    }
+}
+
+static const char *menu_item(int i)
+{
+    int n = i;
+    if (!has_continue) {
+        n++;
+    }
+    switch (n) {
+        case 0: return g_strings[STR_CONTINUE];
+        case 1: return g_strings[STR_NEW_GAME];
+        case 2: return g_strings[STR_HIGH_SCORES];
+        default: return g_strings[STR_INSTRUCTIONS];
+    }
+}
+
+static void start_playing(int level, bool reset)
+{
+    if (reset) {
+        game_reset(level);
+        new_best = false;
+    } else if (state != ST_PAUSED && save.saved_valid == GAME_DATA_VALID) {
+        game_reset(save.saved_level);
+        g.numLives = save.saved_lives;
+        g.numRings = save.saved_rings;
+        g.mScore = save.saved_score;
+    }
+    state = ST_PLAYING;
+    playfield_entered();
+}
+
+static void handle_cheat_key(int digit)
+{
+    if (digit == 7) {
+        if (g.mCheatSeq == 0 || g.mCheatSeq == 2) {
+            g.mCheatSeq++;
+        } else {
+            g.mCheatSeq = 0;
+        }
+    } else if (digit == 8) {
+        if (g.mCheatSeq == 1 || g.mCheatSeq == 3) {
+            g.mCheatSeq++;
+        } else if (g.mCheatSeq == 5) {
+            g.mInvincible = true;
+            g.mCheatSeq = 0;
+        } else {
+            g.mCheatSeq = 0;
+        }
+    } else if (digit == 9) {
+        if (g.mCheatSeq == 4) {
+            g.mCheatSeq++;
+        } else if (g.mCheatSeq == 5) {
+            g.mCheat = true;
+            g.mCheatSeq = 0;
+        } else {
+            g.mCheatSeq = 0;
+        }
+    }
+}
+
+void game_handle_input(void)
+{
+    kb_Scan();
+
+    if (state == ST_PLAYING) {
+        g.ball.direction = 0;
+        if (kb_IsDown(kb_KeyLeft) || kb_IsDown(kb_Key4)) {
+            g.ball.direction |= MOVE_LEFT;
+        }
+        if (kb_IsDown(kb_KeyRight) || kb_IsDown(kb_Key6)) {
+            g.ball.direction |= MOVE_RIGHT;
+        }
+        if (kb_IsDown(kb_KeyUp) || kb_IsDown(kb_Key2) || kb_IsDown(kb_Key2nd)) {
+            g.ball.direction |= MOVE_UP;
+        }
+        if (kb_IsDown(kb_KeyDown)) {
+            g.ball.direction |= MOVE_DOWN;
+        }
+        if (just_pressed(kb_KeyClear) || just_pressed(kb_KeyMode)) {
+            save.saved_valid = GAME_DATA_VALID;
+            save.saved_lives = (int8_t)g.numLives;
+            save.saved_rings = (uint8_t)g.numRings;
+            save.saved_level = (uint8_t)g.mLevelNum;
+            save.saved_size = (uint8_t)g.ball.mBallSize;
+            save.saved_score = g.mScore;
+            state = ST_PAUSED;
+            menu_index = 0;
+            build_menu();
+        }
+        if (just_pressed(kb_Key7)) {
+            handle_cheat_key(7);
+        }
+        if (just_pressed(kb_Key8)) {
+            handle_cheat_key(8);
+        }
+        if (just_pressed(kb_Key9)) {
+            handle_cheat_key(9);
+        }
+        if (g.mCheat && just_pressed(kb_Key1)) {
+            g.mLevelNum--;
+            if (g.mLevelNum < 1) {
+                g.mLevelNum = MAX_LEVEL;
+            }
+            g.mLoadLevelFlag = true;
+        }
+        if (g.mCheat && just_pressed(kb_Key3)) {
+            g.mLevelNum++;
+            if (g.mLevelNum > MAX_LEVEL) {
+                g.mLevelNum = 1;
+            }
+            g.mLoadLevelFlag = true;
+        }
+        store_keys();
+        return;
+    }
+
+    if (state == ST_DISCLAIMER) {
+        if (just_pressed(kb_Key2nd) || just_pressed(kb_KeyEnter) || just_pressed(kb_KeyClear)) {
+            state = ST_MENU;
+            menu_index = 0;
+            build_menu();
+        }
+        store_keys();
+        return;
+    }
+
+    if (just_pressed(kb_KeyDel) && (state == ST_MENU || state == ST_PAUSED)) {
+        save_progress();
+        app_running = false;
+        store_keys();
+        return;
+    }
+
+    if (state == ST_MENU || state == ST_PAUSED || state == ST_LEVEL_SELECT) {
+        int max = (state == ST_LEVEL_SELECT) ? best_level : menu_count;
+        if (just_pressed(kb_KeyUp)) {
+            menu_index = (menu_index + max - 1) % max;
+        }
+        if (just_pressed(kb_KeyDown)) {
+            menu_index = (menu_index + 1) % max;
+        }
+        if (just_pressed(kb_Key2nd) || just_pressed(kb_KeyEnter)) {
+            if (state == ST_LEVEL_SELECT) {
+                start_playing(menu_index + 1, true);
+            } else {
+                int choice = menu_index;
+                if (!has_continue) {
+                    choice++;
+                }
+                if (choice == 0) {
+                    start_playing(g.mLevelNum ? g.mLevelNum : 1, false);
+                } else if (choice == 1) {
+                    if (best_level > 1) {
+                        state = ST_LEVEL_SELECT;
+                        menu_index = 0;
+                    } else {
+                        start_playing(1, true);
+                    }
+                } else if (choice == 2) {
+                    state = ST_HIGH_SCORE;
+                } else {
+                    state = ST_INSTRUCTIONS;
+                    instr_page = 0;
+                }
+            }
+        }
+        if (just_pressed(kb_KeyClear) && state == ST_LEVEL_SELECT) {
+            state = ST_MENU;
+            menu_index = 0;
+            build_menu();
+        }
+    } else if (state == ST_INSTRUCTIONS) {
+        if (just_pressed(kb_Key2nd) || just_pressed(kb_KeyEnter) || just_pressed(kb_KeyRight)) {
+            instr_page++;
+            if (instr_page > 5) {
+                state = ST_MENU;
+                build_menu();
+            }
+        }
+        if (just_pressed(kb_KeyClear) || just_pressed(kb_KeyLeft)) {
+            if (instr_page == 0) {
+                state = ST_MENU;
+                build_menu();
+            } else {
+                instr_page--;
+            }
+        }
+    } else if (state == ST_HIGH_SCORE || state == ST_GAME_OVER) {
+        if (just_pressed(kb_Key2nd) || just_pressed(kb_KeyEnter) || just_pressed(kb_KeyClear)) {
+            save.saved_valid = GAME_DATA_INVALID;
+            state = ST_MENU;
+            menu_index = 0;
+            build_menu();
+        }
+    } else if (state == ST_LEVEL_COMPLETE) {
+        if (just_pressed(kb_Key2nd) || just_pressed(kb_KeyEnter) || just_pressed(kb_KeyClear)) {
+            state = ST_PLAYING;
+            playfield_entered();
+        }
+    }
+
+    store_keys();
+}
+
+static void playing_step(void)
+{
+    int left, right;
+
+    if (g.mLoadLevelFlag) {
+        create_new_level();
+        return;
+    }
+    if (g.mLevelDisCntr) {
+        g.mLevelDisCntr--;
+    }
+    if (g.ball.yPos < 0 || g.ball.yPos > 96) {
+        screen_flip();
+    } else {
+        ball_update();
+        test_scroll(g.ball.xPos, g.ball.xOffset);
+    }
+    if (g.ball.ballState == BALL_STATE_DEAD) {
+        if (g.numLives < 0) {
+            check_records();
+            state = ST_GAME_OVER;
+            return;
+        }
+        {
+            int rx = g.ball.respawnX;
+            int ry = g.ball.respawnY;
+            int rs = g.ball.respawnSize;
+            create_buffer_focused((rx * 12) + (rs >> 1), (ry * 12) + (rs >> 1), rs, 0, 0);
+            g.ball.respawnX = rx;
+            g.ball.respawnY = ry;
+            g.ball.respawnSize = rs;
+        }
+    }
+    if (g.mNumMoveObj) {
+        update_moving_spikes();
+    }
+    if (g.numRings == g.mTotalNumRings) {
+        g.mOpenExitFlag = true;
+    }
+    if (g.mOpenExitFlag && g.mExitPos != -1) {
+        left = g.leftDrawEdge;
+        right = g.rightDrawEdge;
+        if (g.mExitPos <= g.divisorLine) {
+            if (g.leftDrawEdge > g.divisorLine) {
+                left = g.leftDrawEdge - BUFFER_WIDTH;
+            }
+            if (g.rightDrawEdge > g.divisorLine) {
+                right = g.rightDrawEdge - BUFFER_WIDTH;
+            }
+        }
+        if (g.mExitPos > g.divisorLine) {
+            if (g.leftDrawEdge < g.divisorLine) {
+                left = g.leftDrawEdge + BUFFER_WIDTH;
+            }
+            if (g.rightDrawEdge < g.divisorLine) {
+                right = g.rightDrawEdge + BUFFER_WIDTH;
+            }
+        }
+        if (g.mExitPos >= left && g.mExitPos <= right) {
+            if (g.mOpenFlag) {
+                g.mExitPos = -1;
+                g.mOpenExitFlag = false;
+            } else {
+                open_exit();
+            }
+        }
+    }
+    g.bonusCntrValue = 0;
+    if (g.ball.speedBonusCntr || g.ball.gravBonusCntr || g.ball.jumpBonusCntr) {
+        g.bonusCntrValue = g.ball.speedBonusCntr;
+        if (g.ball.gravBonusCntr > g.bonusCntrValue) {
+            g.bonusCntrValue = g.ball.gravBonusCntr;
+        }
+        if (g.ball.jumpBonusCntr > g.bonusCntrValue) {
+            g.bonusCntrValue = g.ball.jumpBonusCntr;
+        }
+    }
+    scroll_buffer(g.ball.xPos, g.ball.xOffset, 16);
+    if (g.mLeaveGame) {
+        g.mLeaveGame = false;
+        g.mOpenExitFlag = false;
+        add_score(EXIT_POINTS);
+        check_records();
+        g.mLevelNum++;
+        if (g.mLevelNum > MAX_LEVEL) {
+            state = ST_GAME_OVER;
+        } else {
+            g.mLoadLevelFlag = true;
+            state = ST_LEVEL_COMPLETE;
+        }
+    }
+}
+
+bool game_step(void)
+{
+    game_handle_input();
+    if (!app_running) {
+        return false;
+    }
+    switch (state) {
+        case ST_PLAYING:
+            playing_step();
+            break;
+        default:
+            break;
+    }
+    return true;
+}
+
+static uint8_t hud_redraw;
+
+static void draw_hud(void)
+{
+    int i, remaining, bar_h, bar_area_h;
+    char buf[24];
+
+    bar_area_h = GFX_LCD_HEIGHT - LCD_GAME_H;
+    bar_h = 0;
+    if (g.bonusCntrValue) {
+        bar_h = (g.bonusCntrValue * (bar_area_h - 4)) / BONUS_DURATION;
+        if (bar_h < 0) {
+            bar_h = 0;
+        }
+    }
+
+    if (g.mPaintUIFlag) {
+        hud_redraw = 2;
+        g.mPaintUIFlag = false;
+    }
+
+    if (hud_redraw) {
+        gfx_SetColor(PAL_UI);
+        gfx_FillRectangle_NoClip(OFFSET_X, LCD_GAME_H, LCD_GAME_W, bar_area_h);
+
+        for (i = 0; i < g.numLives && i < 5; i++) {
+            gfx_TransparentSprite(ui_life, OFFSET_X + 12 + i * 22, 193);
+        }
+        remaining = g.mTotalNumRings - g.numRings;
+        if (remaining < 0) {
+            remaining = 0;
+        }
+        for (i = 0; i < remaining && i < 10; i++) {
+            gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, 216);
+        }
+        gfx_SetTextFGColor(PAL_TEXT);
+        gfx_SetTextBGColor(PAL_UI);
+        gfx_SetTextScale(2, 2);
+        sprintf(buf, "%08ld", (long)g.mScore);
+        gfx_PrintStringXY(buf, OFFSET_X + 64 * SCALE, LCD_GAME_H + 6);
+        gfx_SetTextScale(1, 1);
+        hud_redraw--;
+    } else {
+        gfx_SetColor(PAL_UI);
+        gfx_FillRectangle_NoClip(OFFSET_X + 2, LCD_GAME_H, 6, bar_area_h);
+    }
+
+    if (bar_h > 0) {
+        gfx_SetColor(PAL_BONUS);
+        gfx_FillRectangle_NoClip(OFFSET_X + 2, GFX_LCD_HEIGHT - 2 - bar_h, 6, bar_h);
+    }
+}
+
+static void draw_wrapped(const char *s, int x, int y, int max_w)
+{
+    char line[48];
+    int n = 0, start_y = y;
+    const char *p = s;
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextBGColor(PAL_BLACK);
+    while (*p && start_y < 220) {
+        line[n] = *p;
+        line[n + 1] = 0;
+        if ((int)gfx_GetStringWidth(line) > max_w || *p == '\n') {
+            line[n] = 0;
+            gfx_PrintStringXY(line, x, start_y);
+            start_y += 12;
+            n = 0;
+            if (*p == ' ' || *p == '\n') {
+                p++;
+            }
+            continue;
+        }
+        n++;
+        p++;
+        if (!*p) {
+            gfx_PrintStringXY(line, x, start_y);
+        }
+    }
+}
+
+static int wrap_next_line(const char *s, int max_w, char *out, int out_max)
+{
+    const char *p = s;
+    const char *last_space = NULL;
+    int n = 0;
+
+    if (!*p) {
+        out[0] = 0;
+        return 0;
+    }
+    while (*p && *p != '\n') {
+        if (n + 1 >= out_max) {
+            break;
+        }
+        out[n] = *p;
+        out[n + 1] = 0;
+        if ((int)gfx_GetStringWidth(out) > max_w) {
+            if (last_space != NULL) {
+                n = (int)(last_space - s);
+                p = last_space + 1;
+            } else if (n == 0) {
+                n = 1;
+                p++;
+            }
+            break;
+        }
+        if (*p == ' ') {
+            last_space = p;
+        }
+        n++;
+        p++;
+    }
+    if (*p == '\n' && (last_space == NULL || p == s + n)) {
+        p++;
+    }
+    out[n] = 0;
+    while (n > 0 && out[n - 1] == ' ') {
+        out[--n] = 0;
+    }
+    return (int)(p - s);
+}
+
+static void draw_disclaimer(void)
+{
+    char line[48];
+    const char *p = disclaimer;
+    int y, used, lines, i;
+    const int max_w = 280;
+    const int line_h = 14;
+    const char *scan;
+
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextBGColor(PAL_BLACK);
+    lines = 0;
+    scan = disclaimer;
+    while (*scan) {
+        used = wrap_next_line(scan, max_w, line, (int)sizeof(line));
+        if (used <= 0) {
+            break;
+        }
+        lines++;
+        scan += used;
+        while (*scan == ' ') {
+            scan++;
+        }
+    }
+    y = (GFX_LCD_HEIGHT - lines * line_h) / 2 - 10;
+    if (y < 24) {
+        y = 24;
+    }
+    for (i = 0; i < lines && *p; i++) {
+        used = wrap_next_line(p, max_w, line, (int)sizeof(line));
+        if (used <= 0) {
+            break;
+        }
+        print_centered(line, y);
+        y += line_h;
+        p += used;
+        while (*p == ' ') {
+            p++;
+        }
+    }
+    print_centered("2nd: continue", 220);
+}
+
+void game_draw(void)
+{
+    int i;
+    char buf[40];
+
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextBGColor(PAL_BLACK);
+    gfx_SetTextTransparentColor(PAL_BLACK);
+
+    if (state != ST_PLAYING) {
+        gfx_FillScreen(PAL_BLACK);
+    }
+
+    switch (state) {
+        case ST_DISCLAIMER:
+            draw_disclaimer();
+            break;
+        case ST_MENU:
+        case ST_PAUSED:
+            print_centered(g_strings[STR_GAME_NAME], 40);
+            gfx_SetColor(PAL_UI);
+            gfx_FillRectangle(60, 70, 200, menu_count * 18 + 16);
+            for (i = 0; i < menu_count; i++) {
+                gfx_SetTextFGColor(i == menu_index ? PAL_BONUS : PAL_TEXT);
+                gfx_SetTextBGColor(PAL_UI);
+                gfx_PrintStringXY(menu_item(i), 80, 80 + i * 18);
+            }
+            gfx_SetTextFGColor(PAL_TEXT);
+            gfx_SetTextBGColor(PAL_BLACK);
+            print_centered("Del: quit   2nd: select", 220);
+            break;
+        case ST_LEVEL_SELECT:
+            print_centered(g_strings[STR_NEW_GAME], 30);
+            for (i = 0; i < best_level && i < 11; i++) {
+                format_pct_u(buf, g_strings[STR_LEVEL], i + 1);
+                gfx_SetTextFGColor(i == menu_index ? PAL_BONUS : PAL_TEXT);
+                gfx_PrintStringXY(buf, 110, 60 + i * 14);
+            }
+            break;
+        case ST_INSTRUCTIONS:
+            print_centered(g_strings[STR_INSTRUCTIONS], 16);
+            draw_wrapped(g_strings[instr_page], 16, 40, 288);
+            print_centered("2nd: next   Clear: back", 220);
+            break;
+        case ST_HIGH_SCORE:
+            print_centered(g_strings[STR_HIGH_SCORES], 80);
+            sprintf(buf, "%ld", (long)best_score);
+            print_centered(buf, 110);
+            break;
+        case ST_LEVEL_COMPLETE:
+            format_pct_u(buf, g_strings[STR_LEVEL_COMPLETED], g.mLevelNum - 1);
+            print_centered(buf, 80);
+            sprintf(buf, "%ld", (long)last_score);
+            print_centered(buf, 110);
+            print_centered(g_strings[STR_CONTINUE], 160);
+            break;
+        case ST_GAME_OVER:
+            print_centered(g_strings[STR_GAME_OVER], 70);
+            if (new_best) {
+                print_centered(g_strings[STR_NEW_HIGH_SCORE], 100);
+            }
+            sprintf(buf, "%ld", (long)last_score);
+            print_centered(buf, 130);
+            break;
+        case ST_PLAYING:
+            draw_playfield();
+            draw_hud();
+            if (g.mLevelDisCntr) {
+                int tw, th;
+                format_pct_u(buf, g_strings[STR_LEVEL], g.mLevelNum);
+                gfx_SetTextScale(2, 2);
+                gfx_SetTextFGColor(PAL_TEXT);
+                gfx_SetTextBGColor(PAL_BG);
+                tw = (int)gfx_GetStringWidth(buf);
+                th = 8 * 2;
+                gfx_PrintStringXY(buf,
+                    OFFSET_X + (LCD_GAME_W - tw) / 2,
+                    OFFSET_Y + (LCD_GAME_H - th) / 2);
+                gfx_SetTextScale(1, 1);
+            }
+            break;
+        default:
+            break;
+    }
+}

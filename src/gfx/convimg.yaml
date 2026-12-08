@@ -1,0 +1,56 @@
+palettes:
+  - name: global_palette
+    fixed-entries:
+      - color: {index: 0, r: 255, g: 0, b: 128}
+      - color: {index: 1, r: 176, g: 224, b: 240}
+      - color: {index: 2, r: 16, g: 96, b: 176}
+      - color: {index: 3, r: 8, g: 83, b: 170}
+      - color: {index: 4, r: 255, g: 152, b: 19}
+      - color: {index: 5, r: 255, g: 255, b: 254}
+      - color: {index: 6, r: 0, g: 0, b: 0}
+    images: automatic
+
+converts:
+  - name: sprites
+    palette: global_palette
+    transparent-color-index: 0
+    images:
+      - tile_00.png
+      - tile_01.png
+      - tile_02.png
+      - tile_06.png
+      - tile_10.png
+      - tile_11.png
+      - tile_12.png
+      - tile_13.png
+      - tile_17.png
+      - tile_21.png
+      - tile_25.png
+      - tile_45.png
+      - tile_46.png
+      - tile_47.png
+      - tile_48.png
+      - tile_49.png
+      - tile_50.png
+      - tile_51.png
+      - tile_52.png
+      - tile_53.png
+      - tile_54.png
+      - tile_55.png
+      - tile_59.png
+      - tile_63.png
+      - ui_life.png
+      - ui_ring.png
+      - spike_24.png
+
+outputs:
+  - type: appvar
+    name: BNCEGFX
+    include-file: gfx.h
+    source-format: c
+    source-init: true
+    archived: true
+    palettes:
+      - global_palette
+    converts:
+      - sprites
