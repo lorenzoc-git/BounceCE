@@ -4,6 +4,10 @@ A C port of the original J2ME Nokia Bounce (176×208) for the [TI-84 Plus CE](ht
 
 The playfield keeps the original 128×96 tile view, drawn at 2× (256×192) and centered on the calculator’s 320×240 screen. Physics and tile behavior follow the decompiled J2ME sources, including the original tick rate.
 
+![Level 1](level1.png)
+
+![Level 2](level2.png)
+
 ## Requirements
 
 - [CE C/C++ Toolchain](https://github.com/CE-Programming/toolchain/releases) (`cedev-config` on your `PATH`)
