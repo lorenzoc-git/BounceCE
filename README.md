@@ -1,4 +1,4 @@
-# Bounce CE
+# BounceCE
 
 A C port of the original J2ME Nokia Bounce (176×208) for the [TI-84 Plus CE](https://education.ti.com/en/products/calculators/graphing-calculators/ti-84-plus-ce) using the [CE C/C++ Toolchain](https://ce-programming.github.io/toolchain/).
 
