@@ -29,17 +29,23 @@
 #define TILE_SIZE               12
 #define SPIKE_SIZE              24
 #define THIN_TILE_SIZE          4
-#define BUFFER_WIDTH            156
-#define BUFFER_HEIGHT           96
-#define BUFFER_TILE_WIDTH       13
+/* 17 columns keeps the original ring-buffer margins around a 160-wide view. */
+#define BUFFER_TILE_WIDTH       17
 #define BUFFER_TILE_HEIGHT      8
-#define VIEW_WIDTH              128
+#define BUFFER_WIDTH            (BUFFER_TILE_WIDTH * TILE_SIZE)
+#define BUFFER_HEIGHT           96
+#define HALF_BUFFER_TILES       (BUFFER_TILE_WIDTH / 2)
+#define HALF_BUFFER             (HALF_BUFFER_TILES * TILE_SIZE + TILE_SIZE / 2)
+#define VIEW_WIDTH              160
 #define VIEW_HEIGHT             96
+#define HALF_VIEW               (VIEW_WIDTH / 2)
 #define HUD_HEIGHT              32
 
 #define SCALE                   2
-#define OFFSET_X                32
+#define OFFSET_X                0
 #define OFFSET_Y                0
+#define LEFT_START              (HALF_BUFFER - HALF_VIEW)
+#define RIGHT_START             (HALF_BUFFER + HALF_VIEW)
 #define LCD_GAME_W              (VIEW_WIDTH * SCALE)
 #define LCD_GAME_H              (VIEW_HEIGHT * SCALE)
 
@@ -71,6 +77,27 @@
 #define PAL_BONUS               4
 #define PAL_TEXT                5
 #define PAL_BLACK               6
+
+/* On-screen timing. Set to 0 for a normal build. */
+#define TIMING_TEST 1
+
+#if TIMING_TEST
+/* Per-frame phase times on the timing strip, in order of the frame. */
+enum {
+    TP_STEP,
+    TP_STATIC,
+    TP_WAIT,
+    TP_BLIT,
+    TP_OVERLAY,
+    TP_HUD,
+    TP_STRIP,
+    TP_COUNT
+};
+void timing_mark(uint8_t phase);
+#define TIMING_MARK(p) timing_mark(p)
+#else
+#define TIMING_MARK(p) ((void)0)
+#endif
 
 #define TILE_AT(r, c)           (g.tileMap[(r) * g.mTileMapWidth + (c)])
 #define GFX_APPVAR              "BNCEGFX"
@@ -196,6 +223,7 @@ void game_reset(int level_num);
 bool game_step(void);
 void game_draw(void);
 void game_handle_input(void);
+bool game_is_playing(void);
 void save_progress(void);
 void load_progress(void);
 void add_score(int amount);

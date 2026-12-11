@@ -96,19 +96,19 @@ bool collision_detection(int x, int y)
         b->globalBallX += g.tileX * 12;
         b->globalBallY += g.tileY * 12;
     } else {
-        b->globalBallX += ((g.divTileX - 13) * 12) - g.divisorLine;
+        b->globalBallX += ((g.divTileX - BUFFER_TILE_WIDTH) * TILE_SIZE) - g.divisorLine;
         b->globalBallY += g.divTileY * 12;
     }
 
     for (tx = x0; tx < x1; tx++) {
         for (ty = y0; ty < y1; ty++) {
-            if (tx * 12 > 156) {
-                ok = test_tile(g.tileY + ty, (g.tileX + tx) - 13, ok);
+            if (tx * TILE_SIZE > BUFFER_WIDTH) {
+                ok = test_tile(g.tileY + ty, (g.tileX + tx) - BUFFER_TILE_WIDTH, ok);
             } else if (b->xPos < g.divisorLine) {
                 ok = test_tile(g.tileY + ty, g.tileX + tx, ok);
             } else {
                 ok = test_tile(g.divTileY + ty,
-                    ((g.divTileX - 13) - (g.divisorLine / 12)) + tx, ok);
+                    ((g.divTileX - BUFFER_TILE_WIDTH) - (g.divisorLine / TILE_SIZE)) + tx, ok);
             }
         }
     }
@@ -628,14 +628,14 @@ void ball_update(void)
 
     tile_x = b->xPos / 12;
     tile_y = b->yPos / 12;
-    if (b->xPos >= 156) {
-        tile_x = (g.tileX + tile_x) - 13;
+    if (b->xPos >= BUFFER_WIDTH) {
+        tile_x = (g.tileX + tile_x) - BUFFER_TILE_WIDTH;
         tile_y = g.tileY + tile_y;
     } else if (b->xPos < g.divisorLine) {
         tile_x = g.tileX + tile_x;
         tile_y = g.tileY + tile_y;
     } else {
-        tile_x = (g.divTileX - 13 - g.divisorLine / 12) + tile_x;
+        tile_x = (g.divTileX - BUFFER_TILE_WIDTH - g.divisorLine / TILE_SIZE) + tile_x;
         tile_y = g.divTileY + tile_y;
     }
 
@@ -821,16 +821,16 @@ void ball_update(void)
     }
 
     b->xOffset = b->xPos - prev_x;
-    if (b->xPos > 156 + b->mBallSize) {
-        b->xPos -= 156;
-        if (g.scrollOffset - 10 > 156 + b->mBallSize) {
-            g.scrollOffset -= 156;
+    if (b->xPos > BUFFER_WIDTH + b->mBallSize) {
+        b->xPos -= BUFFER_WIDTH;
+        if (g.scrollOffset - 10 > BUFFER_WIDTH + b->mBallSize) {
+            g.scrollOffset -= BUFFER_WIDTH;
         }
     }
     if (b->xPos - b->mBallSize < 0) {
-        b->xPos += 156;
+        b->xPos += BUFFER_WIDTH;
         if (g.scrollOffset - b->mBallSize < 10) {
-            g.scrollOffset += 156;
+            g.scrollOffset += BUFFER_WIDTH;
         }
     }
 }

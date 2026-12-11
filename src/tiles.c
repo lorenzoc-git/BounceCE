@@ -8,10 +8,18 @@
 
 #include "tile_images.inc"
 
-void blit_view_2x(void);
+void blit_view_2x(const uint8_t *src, unsigned left, uint8_t rows, uint8_t *dst);
 
 #define MAX_HOOP_OVERLAYS 32
 #define SPRITE_CACHE_BYTES 14000
+#define MAX_OVERLAY_CELLS (BUFFER_TILE_WIDTH * BUFFER_TILE_HEIGHT)
+
+#if TIMING_TEST
+/* Source rows under the timing strip, which main.c only redraws now and then. */
+#define VIEW_TOP 14
+#else
+#define VIEW_TOP 0
+#endif
 
 typedef struct {
     gfx_sprite_t *img;
@@ -26,8 +34,26 @@ static gfx_sprite_t *scratch24b;
 static hoop_blit_t hoop_list[MAX_HOOP_OVERLAYS];
 static uint8_t hoop_count;
 static int view_shift;
-static uint8_t view_sprite_data[2 + VIEW_WIDTH * VIEW_HEIGHT];
-gfx_sprite_t *view_sprite;
+/* Static tiles of the whole 17-column ring buffer, at buffer x. The camera
+ * only changes which 160 columns are blitted, so scrolling moves no pixels.
+ * A column is repainted only when its map cells change. */
+static uint8_t view_ring[BUFFER_WIDTH * VIEW_HEIGHT];
+static unsigned view_left;
+static uint8_t cache_cells[BUFFER_TILE_WIDTH][BUFFER_TILE_HEIGHT];
+static bool cache_valid;
+static int col_map[BUFFER_TILE_WIDTH];
+static int col_row[BUFFER_TILE_WIDTH];
+/* Door, spike, and hoop cells found by the last static update. */
+static uint8_t overlay_cells[MAX_OVERLAY_CELLS];
+static uint8_t overlay_count;
+static uint8_t *draw_base;
+static int draw_pitch = BUFFER_WIDTH;
+static int draw_clip_w = BUFFER_WIDTH;
+static int draw_clip_top;
+static int draw_scale = 1;
+static int cam_left;
+/* 1: static tiles into the view cache. 2: door, spikes, hoops, and the ball. */
+static int paint_mode;
 static uint8_t sprite_cache[SPRITE_CACHE_BYTES];
 static uint16_t sprite_cache_used;
 static gfx_sprite_t *spr_spike;
@@ -36,8 +62,16 @@ static gfx_sprite_t *spr50[4], *spr51[4], *spr52[4], *spr54[4];
 static uint8_t letterbox_frames;
 static int vclip_x0, vclip_y0, vclip_x1, vclip_y1;
 
+static void blit_sprite(gfx_sprite_t *img, int bufx, int bufy, bool trans);
+
 static void add_hoop(gfx_sprite_t *img, int bufx, int bufy)
 {
+    /* The static cache keeps both halves of a hoop. Only the front is
+     * queued, so it can be painted again over the ball. */
+    if (paint_mode == 1) {
+        blit_sprite(img, bufx, bufy, true);
+        return;
+    }
     if (hoop_count >= MAX_HOOP_OVERLAYS) {
         return;
     }
@@ -54,7 +88,7 @@ bool rect_collide(int x1, int y1, int x2, int y2, int rx1, int ry1, int rx2, int
 
 static int buf_to_view_x(int bufx)
 {
-    return bufx + view_shift - g.leftDrawEdge;
+    return bufx + view_shift - cam_left;
 }
 
 int buf_to_lcd_x(int bufx)
@@ -65,7 +99,7 @@ int buf_to_lcd_x(int bufx)
 bool buf_x_visible(int bufx, int width)
 {
     int x = bufx + view_shift;
-    return x + width > g.leftDrawEdge && x < g.leftDrawEdge + VIEW_WIDTH;
+    return x + width > cam_left && x < cam_left + draw_clip_w;
 }
 
 static gfx_sprite_t *cache_sprite(gfx_sprite_t *src)
@@ -89,8 +123,8 @@ static gfx_sprite_t *cache_sprite(gfx_sprite_t *src)
 static void clip_view(void)
 {
     vclip_x0 = 0;
-    vclip_y0 = 0;
-    vclip_x1 = VIEW_WIDTH;
+    vclip_y0 = draw_clip_top;
+    vclip_x1 = draw_clip_w;
     vclip_y1 = VIEW_HEIGHT;
 }
 
@@ -99,11 +133,11 @@ static void set_vclip(int x0, int y0, int x1, int y1)
     if (x0 < 0) {
         x0 = 0;
     }
-    if (y0 < 0) {
-        y0 = 0;
+    if (y0 < draw_clip_top) {
+        y0 = draw_clip_top;
     }
-    if (x1 > VIEW_WIDTH) {
-        x1 = VIEW_WIDTH;
+    if (x1 > draw_clip_w) {
+        x1 = draw_clip_w;
     }
     if (y1 > VIEW_HEIGHT) {
         y1 = VIEW_HEIGHT;
@@ -136,10 +170,21 @@ static void view_fill(int x, int y, int w, int h, uint8_t color)
     if (w <= 0 || h <= 0) {
         return;
     }
-    dst = view_sprite->data + y * VIEW_WIDTH + x;
+    if (draw_scale == 2) {
+        int sw = w * 2;
+        dst = draw_base + (y * 2) * draw_pitch + (x * 2);
+        for (row = 0; row < h; row++) {
+            memset(dst, color, (size_t)sw);
+            dst += draw_pitch;
+            memset(dst, color, (size_t)sw);
+            dst += draw_pitch;
+        }
+        return;
+    }
+    dst = draw_base + y * draw_pitch + x;
     for (row = 0; row < h; row++) {
         memset(dst, color, (size_t)w);
-        dst += VIEW_WIDTH;
+        dst += draw_pitch;
     }
 }
 
@@ -177,12 +222,44 @@ static void view_blit(const gfx_sprite_t *img, int x, int y, bool trans)
     }
     pitch = img->width;
     src = img->data + src_y * pitch + src_x;
-    dst = view_sprite->data + y * VIEW_WIDTH + x;
+    if (draw_scale == 2) {
+        size_t sw = (size_t)w * 2;
+        uint8_t n = (uint8_t)w;
+        int step = draw_pitch * 2;
+        dst = draw_base + (y * 2) * draw_pitch + (x * 2);
+        for (row = 0; row < h; row++) {
+            const uint8_t *s = src;
+            uint8_t *d = dst;
+            uint8_t k = n;
+            if (!trans) {
+                do {
+                    uint8_t p = *s++;
+                    d[0] = p;
+                    d[1] = p;
+                    d += 2;
+                } while (--k);
+            } else {
+                do {
+                    uint8_t p = *s++;
+                    if (p) {
+                        d[0] = p;
+                        d[1] = p;
+                    }
+                    d += 2;
+                } while (--k);
+            }
+            memcpy(dst + draw_pitch, dst, sw);
+            src += pitch;
+            dst += step;
+        }
+        return;
+    }
+    dst = draw_base + y * draw_pitch + x;
     if (!trans) {
         for (row = 0; row < h; row++) {
             memcpy(dst, src, (size_t)w);
             src += pitch;
-            dst += VIEW_WIDTH;
+            dst += draw_pitch;
         }
     } else {
         for (row = 0; row < h; row++) {
@@ -193,7 +270,7 @@ static void view_blit(const gfx_sprite_t *img, int x, int y, bool trans)
                 }
             }
             src += pitch;
-            dst += VIEW_WIDTH;
+            dst += draw_pitch;
         }
     }
 }
@@ -210,10 +287,10 @@ static void blit_sprite(gfx_sprite_t *img, int bufx, int bufy, bool trans)
     }
     x = buf_to_view_x(bufx);
     y = bufy;
-    if (!trans && img->width == 12 && img->height == 12
+    if (draw_scale == 1 && !trans && img->width == 12 && img->height == 12
         && x >= vclip_x0 && y >= vclip_y0
         && x + 12 <= vclip_x1 && y + 12 <= vclip_y1) {
-        dst = view_sprite->data + y * VIEW_WIDTH + x;
+        dst = draw_base + y * draw_pitch + x;
         src = img->data;
         for (r = 0; r < 12; r++) {
             dst[0] = src[0];
@@ -229,7 +306,7 @@ static void blit_sprite(gfx_sprite_t *img, int bufx, int bufy, bool trans)
             dst[10] = src[10];
             dst[11] = src[11];
             src += 12;
-            dst += VIEW_WIDTH;
+            dst += draw_pitch;
         }
         return;
     }
@@ -317,12 +394,16 @@ static void draw_tile(int map_col, int map_row, int bufx, int bufy)
     }
 
     cell = TILE_AT(map_row, map_col);
+    water = (cell & ID_WATER_FLAG) != 0;
+    id = cell & ID_WATER_MASK & TILE_DIRTY_MASK;
+    /* Overlays are the door, moving spikes, and hoops. Everything else is cached. */
+    if (paint_mode == 2 && id != 9 && id != 10 && (id < 13 || id > 28)) {
+        return;
+    }
     if (cell & TILE_DIRTY) {
         TILE_AT(map_row, map_col) = (uint16_t)(cell & TILE_DIRTY_MASK);
         cell = TILE_AT(map_row, map_col);
     }
-    water = (cell & ID_WATER_FLAG) != 0;
-    id = cell & ID_WATER_MASK & TILE_DIRTY_MASK;
     bg = water ? PAL_WATER : PAL_BG;
 
     switch (id) {
@@ -357,6 +438,9 @@ static void draw_tile(int map_col, int map_row, int bufx, int bufy)
             break;
         case 9:
             fill_tile(bufx, bufy, bg);
+            if (paint_mode == 1 || !buf_x_visible(bufx, TILE_SIZE)) {
+                break;
+            }
             exit_ox = (map_col - g.mTopLeftExitTileCol) * TILE_SIZE;
             exit_oy = (map_row - g.mTopLeftExitTileRow) * TILE_SIZE;
             clip_x = buf_to_view_x(bufx);
@@ -369,6 +453,9 @@ static void draw_tile(int map_col, int map_row, int bufx, int bufy)
             break;
         case 10:
             fill_tile(bufx, bufy, PAL_BG);
+            if (paint_mode == 1 || !buf_x_visible(bufx, TILE_SIZE)) {
+                break;
+            }
             spike = find_spike_index(map_col, map_row);
             if (spike != -1) {
                 local_x = (map_col - g.mMOTopLeft[spike][0]) * 12;
@@ -570,9 +657,7 @@ void tiles_init(void)
     scratch24b = (gfx_sprite_t *)scratch24b_data;
     scratch24b->width = 12;
     scratch24b->height = 12;
-    view_sprite = (gfx_sprite_t *)view_sprite_data;
-    view_sprite->width = VIEW_WIDTH;
-    view_sprite->height = VIEW_HEIGHT;
+    draw_base = view_ring;
     load_tile_images();
     sprite_cache_used = 0;
     for (i = 0; i < MAX_TILE_IMAGES; i++) {
@@ -737,28 +822,28 @@ void create_buffer_focused(int world_x, int world_y, int size, int xspeed, int y
     int col = world_x / 12;
     int row = world_y / 12;
 
-    if (world_x < 64) {
+    if (world_x < HALF_VIEW) {
         g.scrollFlag = false;
-        g.scrollOffset = 64;
-        g.rightDrawEdge = 128;
+        g.scrollOffset = HALF_VIEW;
+        g.rightDrawEdge = VIEW_WIDTH;
         g.leftDrawEdge = 0;
         g.tileX = 0;
-    } else if (world_x > (g.mTileMapWidth * 12) - 64) {
+    } else if (world_x > (g.mTileMapWidth * TILE_SIZE) - HALF_VIEW) {
         g.scrollFlag = false;
-        g.scrollOffset = 92;
+        g.scrollOffset = BUFFER_WIDTH - HALF_VIEW;
         g.rightDrawEdge = BUFFER_WIDTH;
-        g.leftDrawEdge = 28;
-        g.tileX = g.mTileMapWidth - 13;
+        g.leftDrawEdge = BUFFER_WIDTH - VIEW_WIDTH;
+        g.tileX = g.mTileMapWidth - BUFFER_TILE_WIDTH;
     } else {
         g.scrollFlag = true;
         g.scrollOffset = 0;
-        g.rightDrawEdge = 143;
-        g.leftDrawEdge = 15;
-        g.tileX = col - 6;
+        g.rightDrawEdge = RIGHT_START + 1;
+        g.leftDrawEdge = LEFT_START + 1;
+        g.tileX = col - HALF_BUFFER_TILES;
     }
     g.divisorLine = BUFFER_WIDTH;
     g.tileY = (row / 7) * 7;
-    g.divTileX = g.tileX + 13;
+    g.divTileX = g.tileX + BUFFER_TILE_WIDTH;
     g.divTileY = g.tileY;
     ball_init(world_x - (g.tileX * 12), (world_y - (g.tileY * 12)) - 1, size);
     g.ball.xSpeed = xspeed;
@@ -767,6 +852,7 @@ void create_buffer_focused(int world_x, int world_y, int size, int xspeed, int y
 
 void create_new_level(void)
 {
+    cache_valid = false;
     if (!load_level(g.mLevelNum)) {
         g.mTileMapWidth = 0;
         g.mTileMapHeight = 0;
@@ -785,8 +871,8 @@ void create_new_level(void)
 
 void screen_flip(void)
 {
-    int i = g.ball.xPos / 12;
-    int i2 = (g.ball.xPos - (i * 12)) - 6;
+    int i = g.ball.xPos / TILE_SIZE;
+    int i2 = (g.ball.xPos - (i * TILE_SIZE)) - (TILE_SIZE / 2);
 
     if (g.ball.yPos < 0) {
         g.tileY -= 7;
@@ -798,7 +884,7 @@ void screen_flip(void)
         g.ball.yPos -= 84;
     }
 
-    if (!g.scrollFlag && g.tileX - (13 - (g.divisorLine / 12)) == 0) {
+    if (!g.scrollFlag && g.tileX - (BUFFER_TILE_WIDTH - (g.divisorLine / TILE_SIZE)) == 0) {
         if (g.divisorLine < g.ball.xPos) {
             g.ball.xPos -= g.divisorLine;
         } else {
@@ -806,36 +892,36 @@ void screen_flip(void)
         }
         g.tileX = 0;
         g.leftDrawEdge = 0;
-        g.rightDrawEdge = 128;
-        g.scrollOffset = 64;
+        g.rightDrawEdge = VIEW_WIDTH;
+        g.scrollOffset = HALF_VIEW;
     } else if (!g.scrollFlag) {
-        g.tileX = g.mTileMapWidth - 13;
-        g.leftDrawEdge = 28;
+        g.tileX = g.mTileMapWidth - BUFFER_TILE_WIDTH;
+        g.leftDrawEdge = BUFFER_WIDTH - VIEW_WIDTH;
         g.rightDrawEdge = BUFFER_WIDTH;
         if (g.ball.xPos > g.divisorLine) {
             g.ball.xPos = BUFFER_WIDTH - ((g.divisorLine + BUFFER_WIDTH) - g.ball.xPos);
         } else {
             g.ball.xPos = BUFFER_WIDTH - (g.divisorLine - g.ball.xPos);
         }
-        g.scrollOffset = 92;
+        g.scrollOffset = BUFFER_WIDTH - HALF_VIEW;
     } else {
         if (g.ball.xPos > g.divisorLine) {
-            g.tileX = ((g.tileX - 13) + i) - 6;
+            g.tileX = ((g.tileX - BUFFER_TILE_WIDTH) + i) - HALF_BUFFER_TILES;
         } else {
-            g.tileX = (g.tileX + i) - 6;
+            g.tileX = (g.tileX + i) - HALF_BUFFER_TILES;
         }
         if (g.tileX < 0) {
-            i2 += g.tileX * 12;
+            i2 += g.tileX * TILE_SIZE;
             g.tileX = 0;
-        } else if (g.tileX > (g.mTileMapWidth - 13) - 1) {
-            i2 += (((g.tileX - g.mTileMapWidth) - 13) - 1) * 12;
-            g.tileX = (g.mTileMapWidth - 13) - 1;
+        } else if (g.tileX > (g.mTileMapWidth - BUFFER_TILE_WIDTH) - 1) {
+            i2 += (((g.tileX - g.mTileMapWidth) - BUFFER_TILE_WIDTH) - 1) * TILE_SIZE;
+            g.tileX = (g.mTileMapWidth - BUFFER_TILE_WIDTH) - 1;
         }
-        g.leftDrawEdge = 14 + i2;
-        g.rightDrawEdge = 142 + i2;
-        g.ball.xPos = 78 + i2;
+        g.leftDrawEdge = LEFT_START + i2;
+        g.rightDrawEdge = RIGHT_START + i2;
+        g.ball.xPos = HALF_BUFFER + i2;
     }
-    g.divTileX = g.tileX + 13;
+    g.divTileX = g.tileX + BUFFER_TILE_WIDTH;
     g.divisorLine = BUFFER_WIDTH;
 }
 
@@ -917,11 +1003,11 @@ void open_exit(void)
 void test_scroll(int x, int xoff)
 {
     if (!g.scrollFlag) {
-        if (g.tileX - (13 - (g.divisorLine / 12)) <= 0 && x >= g.scrollOffset && x < g.scrollOffset + 10) {
+        if (g.tileX - (BUFFER_TILE_WIDTH - (g.divisorLine / TILE_SIZE)) <= 0 && x >= g.scrollOffset && x < g.scrollOffset + 10) {
             g.scrollFlag = true;
             xoff = x - g.scrollOffset;
         }
-        if (g.tileX + (g.divisorLine / 12) >= g.mTileMapWidth && x <= g.scrollOffset && x > g.scrollOffset - 10) {
+        if (g.tileX + (g.divisorLine / TILE_SIZE) >= g.mTileMapWidth && x <= g.scrollOffset && x > g.scrollOffset - 10) {
             g.scrollFlag = true;
             xoff = x - g.scrollOffset;
         }
@@ -938,8 +1024,8 @@ void scroll_buffer(int x, int xoff, int min_off)
     if (g.rightDrawEdge < 0) {
         g.rightDrawEdge += BUFFER_WIDTH;
     }
-    if (g.rightDrawEdge > g.divisorLine && g.rightDrawEdge <= g.divisorLine + 12) {
-        if (g.tileX + (g.divisorLine / 12) >= g.mTileMapWidth) {
+    if (g.rightDrawEdge > g.divisorLine && g.rightDrawEdge <= g.divisorLine + TILE_SIZE) {
+        if (g.tileX + (g.divisorLine / TILE_SIZE) >= g.mTileMapWidth) {
             g.leftDrawEdge -= xoff;
             g.rightDrawEdge -= xoff;
             if (g.rightDrawEdge < 0) {
@@ -947,86 +1033,77 @@ void scroll_buffer(int x, int xoff, int min_off)
             }
             if (g.scrollFlag) {
                 g.scrollFlag = false;
-                g.scrollOffset = g.rightDrawEdge - 64;
+                g.scrollOffset = g.rightDrawEdge - HALF_VIEW;
                 if (g.scrollOffset < min_off) {
                     g.scrollOffset += BUFFER_WIDTH;
                 }
             }
         } else {
-            if (g.divisorLine >= 156) {
+            if (g.divisorLine >= BUFFER_WIDTH) {
                 g.divisorLine = 0;
-                g.tileX += 13;
+                g.tileX += BUFFER_TILE_WIDTH;
             }
-            if (g.rightDrawEdge >= 156) {
+            if (g.rightDrawEdge >= BUFFER_WIDTH) {
                 g.rightDrawEdge -= BUFFER_WIDTH;
             }
-            g.divisorLine += 12;
+            g.divisorLine += TILE_SIZE;
             g.divTileX++;
         }
-    } else if (g.rightDrawEdge > 156) {
+    } else if (g.rightDrawEdge > BUFFER_WIDTH) {
         g.rightDrawEdge -= BUFFER_WIDTH;
     }
-    if (g.leftDrawEdge >= 156) {
+    if (g.leftDrawEdge >= BUFFER_WIDTH) {
         g.leftDrawEdge -= BUFFER_WIDTH;
     }
     if (g.leftDrawEdge < 0) {
         g.leftDrawEdge += BUFFER_WIDTH;
     }
-    if (g.leftDrawEdge < g.divisorLine && g.leftDrawEdge >= g.divisorLine - 12) {
-        if (g.tileX - (13 - (g.divisorLine / 12)) <= 0) {
+    if (g.leftDrawEdge < g.divisorLine && g.leftDrawEdge >= g.divisorLine - TILE_SIZE) {
+        if (g.tileX - (BUFFER_TILE_WIDTH - (g.divisorLine / TILE_SIZE)) <= 0) {
             g.leftDrawEdge -= xoff;
             g.rightDrawEdge -= xoff;
-            if (g.leftDrawEdge >= 156) {
+            if (g.leftDrawEdge >= BUFFER_WIDTH) {
                 g.leftDrawEdge -= BUFFER_WIDTH;
             }
             if (g.scrollFlag) {
                 g.scrollFlag = false;
-                g.scrollOffset = (g.leftDrawEdge + 64) % BUFFER_WIDTH;
+                g.scrollOffset = (g.leftDrawEdge + HALF_VIEW) % BUFFER_WIDTH;
                 if (g.scrollOffset < min_off) {
                     g.scrollOffset += BUFFER_WIDTH;
                 }
             }
             return;
         }
-        g.divisorLine -= 12;
+        g.divisorLine -= TILE_SIZE;
         g.divTileX--;
         if (g.divisorLine <= 0) {
             g.divisorLine = BUFFER_WIDTH;
-            g.tileX -= 13;
+            g.tileX -= BUFFER_TILE_WIDTH;
         }
     }
 }
 
-static void map_buffer_column(int col, int *map_col, int *map_row_base)
+/* Map column and first map row of every ring-buffer column. */
+static void map_columns(void)
 {
     int i = g.tileX;
     int n;
-    for (n = 0; n <= col; n++) {
-        if (n * 12 >= g.divisorLine && i >= g.tileX) {
-            i = g.divTileX - 13;
+
+    for (n = 0; n < BUFFER_TILE_WIDTH; n++) {
+        bool past = n * TILE_SIZE >= g.divisorLine;
+        if (past && i >= g.tileX) {
+            i = g.divTileX - BUFFER_TILE_WIDTH;
         }
-        if (n == col) {
-            *map_col = i;
-            *map_row_base = (n * 12 >= g.divisorLine) ? g.divTileY : g.tileY;
-            return;
-        }
+        col_map[n] = i;
+        col_row[n] = past ? g.divTileY : g.tileY;
         i++;
     }
 }
 
-static void draw_world(void)
+static void draw_ball_sprite(void)
 {
-    int col, row, map_col, map_row_base, i;
     gfx_sprite_t *ball_img;
     int half;
-
-    hoop_count = 0;
-    for (col = 0; col < BUFFER_TILE_WIDTH; col++) {
-        map_buffer_column(col, &map_col, &map_row_base);
-        for (row = 0; row < BUFFER_TILE_HEIGHT; row++) {
-            draw_tile(map_col, map_row_base + row, col * 12, row * 12);
-        }
-    }
 
     half = (g.ball.ballState == BALL_STATE_POPPED) ? 6 : g.ball.mHalfBallSize;
     if (g.ball.ballState == BALL_STATE_POPPED) {
@@ -1038,13 +1115,31 @@ static void draw_world(void)
     }
     blit_sprite(ball_img, g.ball.xPos - half, g.ball.yPos - half, true);
     if (g.ball.ballState == BALL_STATE_POPPED) {
-        if (g.ball.xPos > 144) {
+        if (g.ball.xPos > BUFFER_WIDTH - NORMAL_SIZE) {
             blit_sprite(ball_img, g.ball.xPos - BUFFER_WIDTH - 6, g.ball.yPos - 6, true);
         }
     } else if (g.ball.xPos > BUFFER_WIDTH - g.ball.mBallSize) {
         blit_sprite(ball_img, g.ball.xPos - BUFFER_WIDTH - half, g.ball.yPos - half, true);
     }
+}
 
+static void draw_world(void)
+{
+    int col, row, i;
+
+    map_columns();
+    hoop_count = 0;
+    for (col = 0; col < BUFFER_TILE_WIDTH; col++) {
+        for (row = 0; row < BUFFER_TILE_HEIGHT; row++) {
+            draw_tile(col_map[col], col_row[col] + row, col * 12, row * 12);
+        }
+    }
+
+    if (paint_mode == 1) {
+        return;
+    }
+
+    draw_ball_sprite();
     for (i = 0; i < hoop_count; i++) {
         blit_sprite(hoop_list[i].img, hoop_list[i].bufx, hoop_list[i].bufy, true);
     }
@@ -1052,18 +1147,119 @@ static void draw_world(void)
 
 static bool menu_bg_valid;
 
+static void use_view(void)
+{
+    draw_base = view_ring;
+    draw_pitch = BUFFER_WIDTH;
+    draw_clip_w = BUFFER_WIDTH;
+    draw_clip_top = 0;
+    draw_scale = 1;
+    cam_left = 0;
+    view_shift = 0;
+    clip_view();
+}
+
+static void paint_column(int col)
+{
+    uint8_t y;
+    int row;
+    int bufx = col * TILE_SIZE;
+    uint8_t *p = view_ring + bufx;
+
+    for (y = 0; y < VIEW_HEIGHT; y++) {
+        memset(p, PAL_BG, TILE_SIZE);
+        p += BUFFER_WIDTH;
+    }
+    for (row = 0; row < BUFFER_TILE_HEIGHT; row++) {
+        draw_tile(col_map[col], col_row[col] + row, bufx, row * TILE_SIZE);
+    }
+}
+
+static bool is_overlay_id(uint8_t id)
+{
+    return id == 9 || id == 10 || (id >= 13 && id <= 28);
+}
+
+static void update_static_view(void)
+{
+    int col, w;
+    uint8_t row;
+
+    if (!g.tileMap || g.mTileMapWidth <= 0) {
+        memset(view_ring, PAL_BG, sizeof(view_ring));
+        cache_valid = false;
+        overlay_count = 0;
+        return;
+    }
+
+    use_view();
+    paint_mode = 1;
+    map_columns();
+    w = g.mTileMapWidth;
+    overlay_count = 0;
+    for (col = 0; col < BUFFER_TILE_WIDTH; col++) {
+        uint8_t *cached = cache_cells[col];
+        int mc = col_map[col];
+        int mr = col_row[col];
+        bool changed = !cache_valid;
+        bool col_in = mc >= 0 && mc < w;
+        const uint16_t *cell = col_in ? &g.tileMap[mr * w + mc] : NULL;
+
+        for (row = 0; row < BUFFER_TILE_HEIGHT; row++, mr++) {
+            uint8_t v = 0;
+            if (col_in && mr >= 0 && mr < g.mTileMapHeight) {
+                v = (uint8_t)(*cell & TILE_DIRTY_MASK);
+                if (is_overlay_id(v & ID_WATER_MASK)) {
+                    overlay_cells[overlay_count++] = (uint8_t)(col * BUFFER_TILE_HEIGHT + row);
+                }
+            }
+            if (cached[row] != v) {
+                cached[row] = v;
+                changed = true;
+            }
+            cell += w;
+        }
+        if (changed) {
+            paint_column(col);
+        }
+    }
+    cache_valid = true;
+    paint_mode = 2;
+}
+
+static void paint_dynamic_view(void)
+{
+    use_view();
+    paint_mode = 2;
+    draw_world();
+}
+
+static void blit_view(void)
+{
+    blit_view_2x(view_ring + VIEW_TOP * BUFFER_WIDTH, view_left,
+        VIEW_HEIGHT - VIEW_TOP, &gfx_vbuffer[VIEW_TOP * SCALE][OFFSET_X]);
+}
+
+static void set_view_left(void)
+{
+    int left = g.leftDrawEdge % BUFFER_WIDTH;
+
+    if (left < 0) {
+        left += BUFFER_WIDTH;
+    }
+    view_left = (unsigned)left;
+}
+
 static void render_view(void)
 {
-    clip_view();
-    memset(view_sprite->data, PAL_BG, VIEW_WIDTH * VIEW_HEIGHT);
-
-    view_shift = 0;
-    draw_world();
-    if (g.leftDrawEdge + VIEW_WIDTH > BUFFER_WIDTH) {
-        view_shift = BUFFER_WIDTH;
-        draw_world();
-        view_shift = 0;
+    update_static_view();
+    set_view_left();
+    if (!g.tileMap || g.mTileMapWidth <= 0) {
+        return;
     }
+    /* Menu picture includes the ball. Gameplay must rebuild a clean cache. */
+    paint_dynamic_view();
+    cache_valid = false;
 }
 
 void preload_menu_background(void)
@@ -1095,16 +1291,127 @@ void blit_menu_background(void)
     if (!menu_bg_valid) {
         preload_menu_background();
     }
-    blit_view_2x();
+    blit_view();
+}
+
+static gfx_sprite_t *hoop_front(int id)
+{
+    switch (id) {
+        case 13: return tile_images[33];
+        case 14: return tile_images[34];
+        case 15: return tile_images[18];
+        case 16: return tile_images[20];
+        case 17: return tile_images[41];
+        case 18: return tile_images[42];
+        case 19: return tile_images[26];
+        case 20: return tile_images[28];
+        case 21: return tile_images[29];
+        case 22: return tile_images[30];
+        case 23: return tile_images[14];
+        case 24: return tile_images[16];
+        case 25: return tile_images[37];
+        case 26: return tile_images[38];
+        case 27: return tile_images[22];
+        case 28: return tile_images[24];
+        default: return NULL;
+    }
+}
+
+static void use_lcd(void)
+{
+    draw_base = &gfx_vbuffer[0][0];
+    draw_pitch = GFX_LCD_WIDTH;
+    draw_clip_w = VIEW_WIDTH;
+    draw_clip_top = VIEW_TOP;
+    draw_scale = 2;
+    cam_left = g.leftDrawEdge;
+    clip_view();
+}
+
+static bool view_tile_hits(int bufx, int bufy, int bx, int by, int bw, int bh)
+{
+    int vx = buf_to_view_x(bufx);
+    int bvx = buf_to_view_x(bx);
+
+    return vx < bvx + bw && vx + TILE_SIZE > bvx
+        && bufy < by + bh && bufy + TILE_SIZE > by;
+}
+
+/* Door, spikes, the ball, and hoop fronts the ball is under. The rest of
+ * the picture was already doubled from the static cache. */
+static void paint_lcd_overlays(void)
+{
+    int pass, i;
+    int half, bx, by, bw, ball_wrap;
+
+    half = (g.ball.ballState == BALL_STATE_POPPED) ? 6 : g.ball.mHalfBallSize;
+    bx = g.ball.xPos - half;
+    by = g.ball.yPos - half;
+    bw = half * 2;
+    ball_wrap = (g.ball.ballState == BALL_STATE_POPPED)
+        ? (g.ball.xPos > BUFFER_WIDTH - NORMAL_SIZE)
+        : (g.ball.xPos > BUFFER_WIDTH - g.ball.mBallSize);
+
+    use_lcd();
+    paint_mode = 2;
+    for (pass = 0; pass < 2; pass++) {
+        view_shift = (pass == 0) ? 0 : BUFFER_WIDTH;
+        if (pass == 1 && g.leftDrawEdge + VIEW_WIDTH <= BUFFER_WIDTH) {
+            break;
+        }
+        hoop_count = 0;
+        for (i = 0; i < overlay_count; i++) {
+            uint8_t cell = overlay_cells[i];
+            int col = cell / BUFFER_TILE_HEIGHT;
+            int row = cell % BUFFER_TILE_HEIGHT;
+            int bufx = col * TILE_SIZE;
+            int bufy = row * TILE_SIZE;
+            int mc = col_map[col];
+            int mr = col_row[col] + row;
+            int id;
+            gfx_sprite_t *front;
+
+            if (!buf_x_visible(bufx, TILE_SIZE)) {
+                continue;
+            }
+            id = TILE_AT(mr, mc) & ID_WATER_MASK & TILE_DIRTY_MASK;
+            if (id == 9 || id == 10) {
+                draw_tile(mc, mr, bufx, bufy);
+                continue;
+            }
+            if (!view_tile_hits(bufx, bufy, bx, by, bw, bw)
+                && !(ball_wrap && view_tile_hits(bufx, bufy, bx - BUFFER_WIDTH, by, bw, bw))) {
+                continue;
+            }
+            front = hoop_front(id);
+            if (front) {
+                add_hoop(front, bufx, bufy);
+            }
+        }
+        draw_ball_sprite();
+        for (i = 0; i < hoop_count; i++) {
+            blit_sprite(hoop_list[i].img, hoop_list[i].bufx, hoop_list[i].bufy, true);
+        }
+    }
+    view_shift = 0;
+    use_view();
 }
 
 void draw_playfield(void)
 {
-    render_view();
+    update_static_view();
+    set_view_left();
+    TIMING_MARK(TP_STATIC);
+    gfx_Wait();
+    TIMING_MARK(TP_WAIT);
+    blit_view();
+    TIMING_MARK(TP_BLIT);
+    if (g.tileMap && g.mTileMapWidth > 0) {
+        paint_lcd_overlays();
+    }
+    TIMING_MARK(TP_OVERLAY);
 
-    blit_view_2x();
-
-    if (letterbox_frames) {
+    if (letterbox_frames && OFFSET_X > 0) {
         gfx_SetColor(PAL_BLACK);
         gfx_FillRectangle_NoClip(0, 0, OFFSET_X, GFX_LCD_HEIGHT);
         gfx_FillRectangle_NoClip(OFFSET_X + LCD_GAME_W, 0,

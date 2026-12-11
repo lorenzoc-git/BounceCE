@@ -332,10 +332,13 @@ static void handle_cheat_key(int digit)
     }
 }
 
+bool game_is_playing(void)
+{
+    return state == ST_PLAYING;
+}
+
 void game_handle_input(void)
 {
-    kb_Scan();
-
     if (state == ST_PLAYING) {
         g.ball.direction = 0;
         if (kb_IsDown(kb_KeyLeft) || kb_IsDown(kb_Key4)) {
@@ -609,7 +612,7 @@ static void paint_hud(void)
         gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, 216);
     }
     sprintf(buf, "%08ld", (long)g.mScore);
-    print_outlined(buf, OFFSET_X + 64 * SCALE, LCD_GAME_H + 6, 2, PAL_TEXT);
+    print_outlined(buf, OFFSET_X + HALF_VIEW * SCALE, LCD_GAME_H + 6, 2, PAL_TEXT);
 }
 
 static void draw_hud(void)
