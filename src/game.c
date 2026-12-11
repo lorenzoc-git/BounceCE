@@ -76,13 +76,11 @@ static void print_centered(const char *s, int y)
     gfx_PrintStringXY(s, (GFX_LCD_WIDTH - w) / 2, y);
 }
 
-static void print_centered_outline(const char *s, int y, int scale)
+static void print_outlined(const char *s, int x, int y, int scale, uint8_t fg)
 {
-    int w, x, dx, dy;
+    int dx, dy;
 
     gfx_SetTextScale(scale, scale);
-    w = gfx_GetStringWidth(s);
-    x = (GFX_LCD_WIDTH - w) / 2;
     /* Black is the normal transparent text color, so it would not be drawn. */
     gfx_SetTextTransparentColor(PAL_TRANS);
     gfx_SetTextBGColor(PAL_TRANS);
@@ -94,11 +92,65 @@ static void print_centered_outline(const char *s, int y, int scale)
             }
         }
     }
-    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextFGColor(fg);
     gfx_PrintStringXY(s, x, y);
     gfx_SetTextTransparentColor(PAL_BLACK);
     gfx_SetTextBGColor(PAL_BLACK);
     gfx_SetTextScale(1, 1);
+}
+
+static void print_centered_outline(const char *s, int y, int scale)
+{
+    int w;
+
+    gfx_SetTextScale(scale, scale);
+    w = gfx_GetStringWidth(s);
+    gfx_SetTextScale(1, 1);
+    print_outlined(s, (GFX_LCD_WIDTH - w) / 2, y, scale, PAL_TEXT);
+}
+
+/* "Level 11" at 2x, plus the outline. Drawn once, then blitted. */
+#define LEVEL_BANNER_W 136
+#define LEVEL_BANNER_H 20
+static uint8_t level_banner_px[2 + LEVEL_BANNER_W * LEVEL_BANNER_H];
+static int level_banner_level = -1;
+static int level_banner_x;
+static int level_banner_y;
+
+static void draw_level_banner(void)
+{
+    char text[16];
+    gfx_sprite_t *spr = (gfx_sprite_t *)level_banner_px;
+    const int scale = 2;
+    int tw, w, h, x, y;
+
+    if (level_banner_level == g.mLevelNum) {
+        gfx_TransparentSprite_NoClip(spr, level_banner_x, level_banner_y);
+        return;
+    }
+
+    format_pct_u(text, g_strings[STR_LEVEL], g.mLevelNum);
+    gfx_SetTextScale(scale, scale);
+    tw = (int)gfx_GetStringWidth(text);
+    gfx_SetTextScale(1, 1);
+    w = tw + scale * 2;
+    h = 8 * scale + scale * 2;
+    x = OFFSET_X + (LCD_GAME_W - tw) / 2 - scale;
+    y = OFFSET_Y + (LCD_GAME_H - 8 * scale) / 2 - scale;
+    if (w > LEVEL_BANNER_W || h > LEVEL_BANNER_H || x < 0 || y < 0) {
+        print_outlined(text, x + scale, y + scale, scale, PAL_TEXT);
+        return;
+    }
+
+    gfx_SetColor(PAL_TRANS);
+    gfx_FillRectangle_NoClip((uint24_t)x, (uint8_t)y, (uint24_t)w, (uint8_t)h);
+    print_outlined(text, x + scale, y + scale, scale, PAL_TEXT);
+    spr->width = (uint8_t)w;
+    spr->height = (uint8_t)h;
+    gfx_GetSprite(spr, x, y);
+    level_banner_x = x;
+    level_banner_y = y;
+    level_banner_level = g.mLevelNum;
 }
 
 static bool pixel_is_sky(uint8_t index)
@@ -556,12 +608,8 @@ static void paint_hud(void)
     for (i = 0; i < remaining && i < 10; i++) {
         gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, 216);
     }
-    gfx_SetTextFGColor(PAL_TEXT);
-    gfx_SetTextBGColor(PAL_UI);
-    gfx_SetTextScale(2, 2);
     sprintf(buf, "%08ld", (long)g.mScore);
-    gfx_PrintStringXY(buf, OFFSET_X + 64 * SCALE, LCD_GAME_H + 6);
-    gfx_SetTextScale(1, 1);
+    print_outlined(buf, OFFSET_X + 64 * SCALE, LCD_GAME_H + 6, 2, PAL_TEXT);
 }
 
 static void draw_hud(void)
@@ -655,15 +703,13 @@ static void draw_wrapped(const char *s, int x, int y, int max_w)
     int start_y = y;
     const char *p = s;
 
-    gfx_SetTextFGColor(PAL_TEXT);
-    gfx_SetTextBGColor(PAL_BLACK);
-    while (*p && start_y < 208) {
+    while (*p && start_y < 168) {
         int used = wrap_next_line(p, max_w, line, (int)sizeof(line));
         if (used <= 0) {
             break;
         }
         if (line[0]) {
-            gfx_PrintStringXY(line, x, start_y);
+            print_outlined(line, x, start_y, 1, PAL_TEXT);
             start_y += 12;
         }
         p += used;
@@ -671,6 +717,16 @@ static void draw_wrapped(const char *s, int x, int y, int max_w)
             p++;
         }
     }
+}
+
+static void draw_blue_panel(int x, int y, int w, int h)
+{
+    const int border = 2;
+
+    gfx_SetColor(PAL_TEXT);
+    gfx_FillRectangle(x - border, y - border, w + border * 2, h + border * 2);
+    gfx_SetColor(PAL_UI);
+    gfx_FillRectangle(x, y, w, h);
 }
 
 static void draw_front_menu(bool level_bg)
@@ -687,16 +743,13 @@ static void draw_front_menu(bool level_bg)
     }
 
     print_centered_outline(g_strings[STR_GAME_NAME], 28, 2);
-    gfx_SetColor(PAL_UI);
-    gfx_FillRectangle(box_x, box_y, 200, menu_count * row_h + 16);
+    draw_blue_panel(box_x, box_y, 200, menu_count * row_h + 16);
     for (i = 0; i < menu_count; i++) {
         int y = text_y0 + i * row_h;
         if (i == menu_index) {
             draw_gem_marker(box_x + 12, y - 2);
         }
-        gfx_SetTextFGColor(PAL_TEXT);
-        gfx_SetTextBGColor(PAL_UI);
-        gfx_PrintStringXY(menu_item(i), text_x, y);
+        print_outlined(menu_item(i), text_x, y, 1, PAL_TEXT);
     }
     gfx_SetTextFGColor(PAL_TEXT);
     gfx_SetTextBGColor(PAL_BLACK);
@@ -759,7 +812,7 @@ void game_draw(void)
     gfx_SetTextBGColor(PAL_BLACK);
     gfx_SetTextTransparentColor(PAL_BLACK);
 
-    if (state != ST_PLAYING) {
+    if (state != ST_PLAYING && state != ST_HIGH_SCORE && state != ST_INSTRUCTIONS) {
         gfx_FillScreen(PAL_BLACK);
     }
 
@@ -777,23 +830,35 @@ void game_draw(void)
             print_centered(g_strings[STR_NEW_GAME], 30);
             for (i = 0; i < best_level && i < 11; i++) {
                 format_pct_u(buf, g_strings[STR_LEVEL], i + 1);
-                gfx_SetTextFGColor(i == menu_index ? PAL_BONUS : PAL_TEXT);
-                gfx_PrintStringXY(buf, 110, 60 + i * 14);
+                print_outlined(buf, 110, 60 + i * 14, 1,
+                    i == menu_index ? PAL_BONUS : PAL_TEXT);
             }
             break;
         case ST_INSTRUCTIONS:
-            print_centered(g_strings[STR_INSTRUCTIONS], 16);
+            blit_menu_background();
+            print_centered_outline(g_strings[STR_INSTRUCTIONS], 16, 1);
             draw_wrapped(g_strings[instr_page], 16, 40, 288);
-            print_centered("2nd: next   Clear: back", 220);
+            print_centered_outline("2nd: next   Clear: back", 174, 1);
+            paint_hud();
             break;
-        case ST_HIGH_SCORE:
-            print_centered(g_strings[STR_HIGH_SCORES], 80);
+        case ST_HIGH_SCORE: {
+            const int panel_w = 200;
+            const int panel_h = 72;
+            const int panel_x = (GFX_LCD_WIDTH - panel_w) / 2;
+            const int panel_y = (LCD_GAME_H - panel_h) / 2;
+
+            blit_menu_background();
+            draw_blue_panel(panel_x, panel_y, panel_w, panel_h);
+            sprintf(buf, "%s:", g_strings[STR_HIGH_SCORES]);
+            print_centered_outline(buf, panel_y + 12, 2);
             sprintf(buf, "%ld", (long)best_score);
-            print_centered(buf, 110);
+            print_centered_outline(buf, panel_y + 44, 2);
+            paint_hud();
             break;
+        }
         case ST_LEVEL_COMPLETE:
             format_pct_u(buf, g_strings[STR_LEVEL_COMPLETED], g.mLevelNum - 1);
-            print_centered(buf, 80);
+            print_centered_outline(buf, 80, 1);
             sprintf(buf, "%ld", (long)last_score);
             print_centered(buf, 110);
             print_centered(g_strings[STR_CONTINUE], 160);
@@ -810,17 +875,7 @@ void game_draw(void)
             draw_playfield();
             draw_hud();
             if (g.mLevelDisCntr) {
-                int tw, th;
-                format_pct_u(buf, g_strings[STR_LEVEL], g.mLevelNum);
-                gfx_SetTextScale(2, 2);
-                gfx_SetTextFGColor(PAL_TEXT);
-                gfx_SetTextBGColor(PAL_BG);
-                tw = (int)gfx_GetStringWidth(buf);
-                th = 8 * 2;
-                gfx_PrintStringXY(buf,
-                    OFFSET_X + (LCD_GAME_W - tw) / 2,
-                    OFFSET_Y + (LCD_GAME_H - th) / 2);
-                gfx_SetTextScale(1, 1);
+                draw_level_banner();
             }
             break;
         default:
