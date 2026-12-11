@@ -381,28 +381,35 @@ static void bake_rots(gfx_sprite_t **out, gfx_sprite_t *base)
     out[3] = cache_sprite(rot270(base));
 }
 
-static void draw_tile(int map_col, int map_row, int bufx, int bufy)
+/* Spike cells show the part of a moving spike that overlaps them. */
+static void draw_spike_part(int spike, int map_col, int map_row, int bufx, int bufy)
 {
-    uint16_t cell;
+    int ox = g.mMOOffset[spike][0] - (map_col - g.mMOTopLeft[spike][0]) * 12;
+    int oy = g.mMOOffset[spike][1] - (map_row - g.mMOTopLeft[spike][1]) * 12;
+    int clip_x;
+
+    if (ox <= -24 || ox >= 12 || oy <= -24 || oy >= 12) {
+        return;
+    }
+    clip_x = buf_to_view_x(bufx);
+    set_vclip(clip_x, bufy, clip_x + TILE_SIZE, bufy + TILE_SIZE);
+    view_blit(spr_spike, clip_x + ox, bufy + oy, true);
+    clip_view();
+}
+
+/* cell is the map value with TILE_DIRTY already cleared. */
+static void draw_cell(uint16_t cell, int map_col, int map_row, int bufx, int bufy)
+{
     int id;
     bool water;
     uint8_t bg;
-    int spike, local_x, local_y, ox, oy, clip_x, clip_y, exit_ox, exit_oy;
+    int spike, clip_x, clip_y, exit_ox, exit_oy;
 
-    if (map_row < 0 || map_col < 0 || map_row >= g.mTileMapHeight || map_col >= g.mTileMapWidth) {
-        return;
-    }
-
-    cell = TILE_AT(map_row, map_col);
     water = (cell & ID_WATER_FLAG) != 0;
-    id = cell & ID_WATER_MASK & TILE_DIRTY_MASK;
+    id = cell & ID_WATER_MASK;
     /* Overlays are the door, moving spikes, and hoops. Everything else is cached. */
     if (paint_mode == 2 && id != 9 && id != 10 && (id < 13 || id > 28)) {
         return;
-    }
-    if (cell & TILE_DIRTY) {
-        TILE_AT(map_row, map_col) = (uint16_t)(cell & TILE_DIRTY_MASK);
-        cell = TILE_AT(map_row, map_col);
     }
     bg = water ? PAL_WATER : PAL_BG;
 
@@ -458,17 +465,7 @@ static void draw_tile(int map_col, int map_row, int bufx, int bufy)
             }
             spike = find_spike_index(map_col, map_row);
             if (spike != -1) {
-                local_x = (map_col - g.mMOTopLeft[spike][0]) * 12;
-                local_y = (map_row - g.mMOTopLeft[spike][1]) * 12;
-                ox = g.mMOOffset[spike][0] - local_x;
-                oy = g.mMOOffset[spike][1] - local_y;
-                if ((ox > -36 && ox < 12) || (oy > -36 && oy < 12)) {
-                    clip_x = buf_to_view_x(bufx);
-                    clip_y = bufy;
-                    set_vclip(clip_x, clip_y, clip_x + TILE_SIZE, clip_y + TILE_SIZE);
-                    view_blit(spr_spike, buf_to_view_x(bufx + ox), bufy + oy, true);
-                    clip_view();
-                }
+                draw_spike_part(spike, map_col, map_row, bufx, bufy);
             }
             break;
         case 13:
@@ -645,6 +642,21 @@ static void draw_tile(int map_col, int map_row, int bufx, int bufy)
             fill_tile(bufx, bufy, bg);
             break;
     }
+}
+
+static void draw_tile(int map_col, int map_row, int bufx, int bufy)
+{
+    uint16_t cell;
+
+    if (map_row < 0 || map_col < 0 || map_row >= g.mTileMapHeight || map_col >= g.mTileMapWidth) {
+        return;
+    }
+    cell = TILE_AT(map_row, map_col);
+    if (cell & TILE_DIRTY) {
+        cell &= TILE_DIRTY_MASK;
+        TILE_AT(map_row, map_col) = cell;
+    }
+    draw_cell(cell, map_col, map_row, bufx, bufy);
 }
 
 void tiles_init(void)
@@ -927,12 +939,9 @@ void screen_flip(void)
 
 void update_moving_spikes(void)
 {
-    int i, t, r, c;
-    int old_x, old_y, max_x, max_y, x0, x1, y0, y1;
+    int i, max_x, max_y;
 
     for (i = 0; i < g.mNumMoveObj; i++) {
-        old_x = g.mMOOffset[i][0];
-        old_y = g.mMOOffset[i][1];
         g.mMOOffset[i][0] = (int16_t)(g.mMOOffset[i][0] + g.mMODirection[i][0]);
         max_x = ((g.mMOBotRight[i][0] - g.mMOTopLeft[i][0]) - 2) * 12;
         max_y = ((g.mMOBotRight[i][1] - g.mMOTopLeft[i][1]) - 2) * 12;
@@ -952,29 +961,6 @@ void update_moving_spikes(void)
         }
         if (g.mMOOffset[i][1] == 0 || g.mMOOffset[i][1] == max_y) {
             g.mMODirection[i][1] = (int16_t)(-g.mMODirection[i][1]);
-        }
-        x0 = old_x;
-        x1 = g.mMOOffset[i][0];
-        y0 = old_y;
-        y1 = g.mMOOffset[i][1];
-        if (x1 < x0) {
-            t = x1;
-            x1 = x0;
-            x0 = t;
-        }
-        if (y1 < y0) {
-            t = y1;
-            y1 = y0;
-            y0 = t;
-        }
-        for (c = x0 / 12; c < ((x1 + 23) / 12) + 1; c++) {
-            for (r = y0 / 12; r < ((y1 + 23) / 12) + 1; r++) {
-                int mr = g.mMOTopLeft[i][1] + r;
-                int mc = g.mMOTopLeft[i][0] + c;
-                if (mr >= 0 && mc >= 0 && mr < g.mTileMapHeight && mc < g.mTileMapWidth) {
-                    TILE_AT(mr, mc) |= TILE_DIRTY;
-                }
-            }
         }
     }
 }
@@ -1159,25 +1145,43 @@ static void use_view(void)
     clip_view();
 }
 
+/* Tiles drawn with a solid 12x12 sprite cover every pixel of their cell. */
+static bool is_opaque_id(uint8_t id)
+{
+    return (id >= 1 && id <= 8) || (id >= 29 && id <= 33) || id == 38 || (id >= 47 && id <= 54);
+}
+
+/* Paints from cache_cells, which update_static_view has just filled. */
 static void paint_column(int col)
 {
-    uint8_t y;
-    int row;
+    uint8_t y, row;
     int bufx = col * TILE_SIZE;
+    int mc = col_map[col];
+    int mr = col_row[col];
+    const uint8_t *cells = cache_cells[col];
     uint8_t *p = view_ring + bufx;
 
-    for (y = 0; y < VIEW_HEIGHT; y++) {
-        memset(p, PAL_BG, TILE_SIZE);
-        p += BUFFER_WIDTH;
-    }
     for (row = 0; row < BUFFER_TILE_HEIGHT; row++) {
-        draw_tile(col_map[col], col_row[col] + row, bufx, row * TILE_SIZE);
+        uint8_t v = cells[row];
+
+        if (is_opaque_id(v & ID_WATER_MASK)) {
+            p += TILE_SIZE * BUFFER_WIDTH;
+        } else {
+            for (y = 0; y < TILE_SIZE; y++) {
+                memset(p, PAL_BG, TILE_SIZE);
+                p += BUFFER_WIDTH;
+            }
+        }
+        if (v) {
+            draw_cell(v, mc, mr + row, bufx, row * TILE_SIZE);
+        }
     }
 }
 
+/* Moving spikes are drawn per spike, not per cell of their track. */
 static bool is_overlay_id(uint8_t id)
 {
-    return id == 9 || id == 10 || (id >= 13 && id <= 28);
+    return id == 9 || (id >= 13 && id <= 28);
 }
 
 static void update_static_view(void)
@@ -1337,6 +1341,39 @@ static bool view_tile_hits(int bufx, int bufy, int bx, int by, int bw, int bh)
         && bufy < by + bh && bufy + TILE_SIZE > by;
 }
 
+/* Each spike covers at most 3x3 cells; only those are visited. */
+static void paint_moving_spikes(void)
+{
+    int i, n, mr, sx, sy, c0, c1, r0, r1;
+
+    for (i = 0; i < g.mNumMoveObj; i++) {
+        sx = g.mMOTopLeft[i][0] * TILE_SIZE + g.mMOOffset[i][0];
+        sy = g.mMOTopLeft[i][1] * TILE_SIZE + g.mMOOffset[i][1];
+        c0 = sx / TILE_SIZE;
+        c1 = (sx + 23) / TILE_SIZE;
+        r0 = sy / TILE_SIZE;
+        r1 = (sy + 23) / TILE_SIZE;
+        for (n = 0; n < BUFFER_TILE_WIDTH; n++) {
+            int mc = col_map[n];
+            int bufx = n * TILE_SIZE;
+
+            if (mc < c0 || mc > c1 || mc >= g.mTileMapWidth || !buf_x_visible(bufx, TILE_SIZE)) {
+                continue;
+            }
+            for (mr = r0; mr <= r1; mr++) {
+                int row = mr - col_row[n];
+
+                if (row < 0 || row >= BUFFER_TILE_HEIGHT || mr >= g.mTileMapHeight
+                    || (TILE_AT(mr, mc) & ID_WATER_MASK & TILE_DIRTY_MASK) != 10
+                    || find_spike_index(mc, mr) != i) {
+                    continue;
+                }
+                draw_spike_part(i, mc, mr, bufx, row * TILE_SIZE);
+            }
+        }
+    }
+}
+
 /* Door, spikes, the ball, and hoop fronts the ball is under. The rest of
  * the picture was already doubled from the static cache. */
 static void paint_lcd_overlays(void)
@@ -1375,7 +1412,7 @@ static void paint_lcd_overlays(void)
                 continue;
             }
             id = TILE_AT(mr, mc) & ID_WATER_MASK & TILE_DIRTY_MASK;
-            if (id == 9 || id == 10) {
+            if (id == 9) {
                 draw_tile(mc, mr, bufx, bufy);
                 continue;
             }
@@ -1388,6 +1425,7 @@ static void paint_lcd_overlays(void)
                 add_hoop(front, bufx, bufy);
             }
         }
+        paint_moving_spikes();
         draw_ball_sprite();
         for (i = 0; i < hoop_count; i++) {
             blit_sprite(hoop_list[i].img, hoop_list[i].bufx, hoop_list[i].bufy, true);

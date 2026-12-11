@@ -62,9 +62,19 @@ static void shrink_ball(void);
 static void pop_ball(void);
 static void add_ring(void);
 
+/* Buffer coordinates are almost always 0..255; dividing there is a table read. */
+static uint8_t div12_tab[256];
+
 void ball_init(int x, int y, int size)
 {
     Ball *b = &g.ball;
+
+    if (div12_tab[sizeof(div12_tab) - 1] == 0) {
+        unsigned i;
+        for (i = 0; i < sizeof(div12_tab); i++) {
+            div12_tab[i] = (uint8_t)(i / 12u);
+        }
+    }
     memset(b, 0, sizeof(*b));
     b->xPos = x;
     b->yPos = y;
@@ -79,14 +89,23 @@ void ball_set_respawn(int tx, int ty)
     g.ball.respawnSize = g.ball.mBallSize;
 }
 
+static int div12(int v)
+{
+    if ((unsigned)v < sizeof(div12_tab)) {
+        return div12_tab[v];
+    }
+    return v / 12;
+}
+
 bool collision_detection(int x, int y)
 {
     Ball *b = &g.ball;
     int yoff = (y < 0) ? 12 : 0;
-    int x0 = (x - b->mHalfBallSize) / 12;
-    int y0 = ((y - yoff) - b->mHalfBallSize) / 12;
-    int x1 = ((x - 1) + b->mHalfBallSize) / 12 + 1;
-    int y1 = (((y - yoff) - 1) + b->mHalfBallSize) / 12 + 1;
+    int x0 = div12(x - b->mHalfBallSize);
+    int y0 = div12((y - yoff) - b->mHalfBallSize);
+    int x1 = div12((x - 1) + b->mHalfBallSize) + 1;
+    int y1 = div12(((y - yoff) - 1) + b->mHalfBallSize) + 1;
+    int div_col = g.divisorLine / TILE_SIZE;
     bool ok = true;
     int tx, ty;
 
@@ -108,7 +127,7 @@ bool collision_detection(int x, int y)
                 ok = test_tile(g.tileY + ty, g.tileX + tx, ok);
             } else {
                 ok = test_tile(g.divTileY + ty,
-                    ((g.divTileX - BUFFER_TILE_WIDTH) - (g.divisorLine / TILE_SIZE)) + tx, ok);
+                    ((g.divTileX - BUFFER_TILE_WIDTH) - div_col) + tx, ok);
             }
         }
     }
