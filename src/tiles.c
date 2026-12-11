@@ -1050,7 +1050,9 @@ static void draw_world(void)
     }
 }
 
-void draw_playfield(void)
+static bool menu_bg_valid;
+
+static void render_view(void)
 {
     clip_view();
     memset(view_sprite->data, PAL_BG, VIEW_WIDTH * VIEW_HEIGHT);
@@ -1062,6 +1064,43 @@ void draw_playfield(void)
         draw_world();
         view_shift = 0;
     }
+}
+
+void preload_menu_background(void)
+{
+    g.mLevelNum = 1;
+    g.numLives = 3;
+    g.mScore = 0;
+    g.bonusCntrValue = 0;
+    create_new_level();
+    g.mLevelDisCntr = 0;
+    g.mPaintUIFlag = false;
+    render_view();
+    /* The frame lives in the existing playfield view. Drop the map. */
+    free(g.tileMap);
+    g.tileMap = NULL;
+    g.mTileMapWidth = 0;
+    g.mTileMapHeight = 0;
+    g.mNumMoveObj = 0;
+    menu_bg_valid = true;
+}
+
+void invalidate_menu_background(void)
+{
+    menu_bg_valid = false;
+}
+
+void blit_menu_background(void)
+{
+    if (!menu_bg_valid) {
+        preload_menu_background();
+    }
+    blit_view_2x();
+}
+
+void draw_playfield(void)
+{
+    render_view();
 
     blit_view_2x();
 

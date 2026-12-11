@@ -23,7 +23,7 @@ typedef struct {
 static int state = ST_DISCLAIMER;
 static const char disclaimer[] =
     "This software is an unofficial, non commercial fan port and is not affiliated with Nokia. "
-    "All rights to the original Bounce game, trademarks, and assets belong exclusively to Nokia. Port made by xxar3on, aka fallback_o9 / idek9909)";
+    "All rights to the original Bounce game, trademarks, and assets belong exclusively to Nokia.";
 static int menu_index;
 static int menu_count;
 static int instr_page;
@@ -74,6 +74,57 @@ static void print_centered(const char *s, int y)
 {
     int w = gfx_GetStringWidth(s);
     gfx_PrintStringXY(s, (GFX_LCD_WIDTH - w) / 2, y);
+}
+
+static void print_centered_outline(const char *s, int y, int scale)
+{
+    int w, x, dx, dy;
+
+    gfx_SetTextScale(scale, scale);
+    w = gfx_GetStringWidth(s);
+    x = (GFX_LCD_WIDTH - w) / 2;
+    /* Black is the normal transparent text color, so it would not be drawn. */
+    gfx_SetTextTransparentColor(PAL_TRANS);
+    gfx_SetTextBGColor(PAL_TRANS);
+    gfx_SetTextFGColor(PAL_BLACK);
+    for (dy = -scale; dy <= scale; dy += scale) {
+        for (dx = -scale; dx <= scale; dx += scale) {
+            if (dx || dy) {
+                gfx_PrintStringXY(s, x + dx, y + dy);
+            }
+        }
+    }
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_PrintStringXY(s, x, y);
+    gfx_SetTextTransparentColor(PAL_BLACK);
+    gfx_SetTextBGColor(PAL_BLACK);
+    gfx_SetTextScale(1, 1);
+}
+
+static bool pixel_is_sky(uint8_t index)
+{
+    uint16_t c = ((const uint16_t *)global_palette)[index];
+    unsigned r = (c >> 10) & 31;
+    unsigned g = (c >> 5) & 31;
+    unsigned b = c & 31;
+
+    return b >= 24 && g >= 20 && r + 4 <= b && g + 6 >= b;
+}
+
+static void draw_gem_marker(int x, int y)
+{
+    uint8_t buf[2 + tile_10_width * tile_10_height];
+    gfx_sprite_t *gem = (gfx_sprite_t *)buf;
+    int i, n;
+
+    gem->width = tile_10->width;
+    gem->height = tile_10->height;
+    n = (int)gem->width * (int)gem->height;
+    for (i = 0; i < n; i++) {
+        uint8_t p = tile_10->data[i];
+        gem->data[i] = pixel_is_sky(p) ? (uint8_t)PAL_TRANS : p;
+    }
+    gfx_TransparentSprite(gem, x, y);
 }
 
 void add_score(int amount)
@@ -158,6 +209,7 @@ void game_init(void)
     state = ST_DISCLAIMER;
     menu_index = 0;
     build_menu();
+    preload_menu_background();
 }
 
 static void build_menu(void)
@@ -185,6 +237,7 @@ static const char *menu_item(int i)
 
 static void start_playing(int level, bool reset)
 {
+    invalidate_menu_background();
     if (reset) {
         game_reset(level);
         new_best = false;
@@ -356,7 +409,9 @@ void game_handle_input(void)
         }
     } else if (state == ST_HIGH_SCORE || state == ST_GAME_OVER) {
         if (just_pressed(kb_Key2nd) || just_pressed(kb_KeyEnter) || just_pressed(kb_KeyClear)) {
-            save.saved_valid = GAME_DATA_INVALID;
+            if (state == ST_GAME_OVER) {
+                save.saved_valid = GAME_DATA_INVALID;
+            }
             state = ST_MENU;
             menu_index = 0;
             build_menu();
@@ -482,10 +537,36 @@ bool game_step(void)
 
 static uint8_t hud_redraw;
 
+static void paint_hud(void)
+{
+    int i, remaining;
+    char buf[24];
+    const int bar_area_h = GFX_LCD_HEIGHT - LCD_GAME_H;
+
+    gfx_SetColor(PAL_UI);
+    gfx_FillRectangle_NoClip(OFFSET_X, LCD_GAME_H, LCD_GAME_W, bar_area_h);
+
+    for (i = 0; i < g.numLives && i < 5; i++) {
+        gfx_TransparentSprite(ui_life, OFFSET_X + 12 + i * 22, 193);
+    }
+    remaining = g.mTotalNumRings - g.numRings;
+    if (remaining < 0) {
+        remaining = 0;
+    }
+    for (i = 0; i < remaining && i < 10; i++) {
+        gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, 216);
+    }
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextBGColor(PAL_UI);
+    gfx_SetTextScale(2, 2);
+    sprintf(buf, "%08ld", (long)g.mScore);
+    gfx_PrintStringXY(buf, OFFSET_X + 64 * SCALE, LCD_GAME_H + 6);
+    gfx_SetTextScale(1, 1);
+}
+
 static void draw_hud(void)
 {
-    int i, remaining, bar_h, bar_area_h;
-    char buf[24];
+    int bar_h, bar_area_h;
 
     bar_area_h = GFX_LCD_HEIGHT - LCD_GAME_H;
     bar_h = 0;
@@ -502,25 +583,7 @@ static void draw_hud(void)
     }
 
     if (hud_redraw) {
-        gfx_SetColor(PAL_UI);
-        gfx_FillRectangle_NoClip(OFFSET_X, LCD_GAME_H, LCD_GAME_W, bar_area_h);
-
-        for (i = 0; i < g.numLives && i < 5; i++) {
-            gfx_TransparentSprite(ui_life, OFFSET_X + 12 + i * 22, 193);
-        }
-        remaining = g.mTotalNumRings - g.numRings;
-        if (remaining < 0) {
-            remaining = 0;
-        }
-        for (i = 0; i < remaining && i < 10; i++) {
-            gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, 216);
-        }
-        gfx_SetTextFGColor(PAL_TEXT);
-        gfx_SetTextBGColor(PAL_UI);
-        gfx_SetTextScale(2, 2);
-        sprintf(buf, "%08ld", (long)g.mScore);
-        gfx_PrintStringXY(buf, OFFSET_X + 64 * SCALE, LCD_GAME_H + 6);
-        gfx_SetTextScale(1, 1);
+        paint_hud();
         hud_redraw--;
     } else {
         gfx_SetColor(PAL_UI);
@@ -610,6 +673,40 @@ static void draw_wrapped(const char *s, int x, int y, int max_w)
     }
 }
 
+static void draw_front_menu(bool level_bg)
+{
+    int i;
+    const int row_h = 18;
+    const int box_x = 60;
+    const int box_y = 70;
+    const int text_x = 96;
+    const int text_y0 = 80;
+
+    if (level_bg) {
+        blit_menu_background();
+    }
+
+    print_centered_outline(g_strings[STR_GAME_NAME], 28, 2);
+    gfx_SetColor(PAL_UI);
+    gfx_FillRectangle(box_x, box_y, 200, menu_count * row_h + 16);
+    for (i = 0; i < menu_count; i++) {
+        int y = text_y0 + i * row_h;
+        if (i == menu_index) {
+            draw_gem_marker(box_x + 12, y - 2);
+        }
+        gfx_SetTextFGColor(PAL_TEXT);
+        gfx_SetTextBGColor(PAL_UI);
+        gfx_PrintStringXY(menu_item(i), text_x, y);
+    }
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextBGColor(PAL_BLACK);
+    if (level_bg) {
+        paint_hud();
+    } else {
+        print_centered("Del: quit   2nd: select", 220);
+    }
+}
+
 static void draw_disclaimer(void)
 {
     char line[96];
@@ -671,18 +768,10 @@ void game_draw(void)
             draw_disclaimer();
             break;
         case ST_MENU:
+            draw_front_menu(true);
+            break;
         case ST_PAUSED:
-            print_centered(g_strings[STR_GAME_NAME], 40);
-            gfx_SetColor(PAL_UI);
-            gfx_FillRectangle(60, 70, 200, menu_count * 18 + 16);
-            for (i = 0; i < menu_count; i++) {
-                gfx_SetTextFGColor(i == menu_index ? PAL_BONUS : PAL_TEXT);
-                gfx_SetTextBGColor(PAL_UI);
-                gfx_PrintStringXY(menu_item(i), 80, 80 + i * 18);
-            }
-            gfx_SetTextFGColor(PAL_TEXT);
-            gfx_SetTextBGColor(PAL_BLACK);
-            print_centered("Del: quit   2nd: select", 220);
+            draw_front_menu(false);
             break;
         case ST_LEVEL_SELECT:
             print_centered(g_strings[STR_NEW_GAME], 30);
