@@ -533,44 +533,20 @@ static void draw_hud(void)
     }
 }
 
-static void draw_wrapped(const char *s, int x, int y, int max_w)
-{
-    char line[48];
-    int n = 0, start_y = y;
-    const char *p = s;
-    gfx_SetTextFGColor(PAL_TEXT);
-    gfx_SetTextBGColor(PAL_BLACK);
-    while (*p && start_y < 220) {
-        line[n] = *p;
-        line[n + 1] = 0;
-        if ((int)gfx_GetStringWidth(line) > max_w || *p == '\n') {
-            line[n] = 0;
-            gfx_PrintStringXY(line, x, start_y);
-            start_y += 12;
-            n = 0;
-            if (*p == ' ' || *p == '\n') {
-                p++;
-            }
-            continue;
-        }
-        n++;
-        p++;
-        if (!*p) {
-            gfx_PrintStringXY(line, x, start_y);
-        }
-    }
-}
-
 static int wrap_next_line(const char *s, int max_w, char *out, int out_max)
 {
     const char *p = s;
-    const char *last_space = NULL;
     int n = 0;
+    int last_space = -1;
 
-    if (!*p) {
-        out[0] = 0;
+    if (out_max < 2) {
         return 0;
     }
+    out[0] = 0;
+    if (!*p) {
+        return 0;
+    }
+
     while (*p && *p != '\n') {
         if (n + 1 >= out_max) {
             break;
@@ -578,34 +554,65 @@ static int wrap_next_line(const char *s, int max_w, char *out, int out_max)
         out[n] = *p;
         out[n + 1] = 0;
         if ((int)gfx_GetStringWidth(out) > max_w) {
-            if (last_space != NULL) {
-                n = (int)(last_space - s);
-                p = last_space + 1;
-            } else if (n == 0) {
-                n = 1;
-                p++;
-            }
+            out[n] = 0;
             break;
         }
         if (*p == ' ') {
-            last_space = p;
+            last_space = n;
         }
         n++;
         p++;
     }
-    if (*p == '\n' && (last_space == NULL || p == s + n)) {
+
+    if (*p == '\n') {
         p++;
+    } else if (*p && last_space > 0) {
+        /* Leave the unfinished word for the next line. */
+        n = last_space;
+        out[n] = 0;
+        p = s + last_space + 1;
+    } else {
+        out[n] = 0;
     }
-    out[n] = 0;
+
     while (n > 0 && out[n - 1] == ' ') {
         out[--n] = 0;
+    }
+    if (p == s && *s) {
+        out[0] = *s;
+        out[1] = 0;
+        return 1;
     }
     return (int)(p - s);
 }
 
+static void draw_wrapped(const char *s, int x, int y, int max_w)
+{
+    char line[96];
+    int start_y = y;
+    const char *p = s;
+
+    gfx_SetTextFGColor(PAL_TEXT);
+    gfx_SetTextBGColor(PAL_BLACK);
+    while (*p && start_y < 208) {
+        int used = wrap_next_line(p, max_w, line, (int)sizeof(line));
+        if (used <= 0) {
+            break;
+        }
+        if (line[0]) {
+            gfx_PrintStringXY(line, x, start_y);
+            start_y += 12;
+        }
+        p += used;
+        while (*p == ' ') {
+            p++;
+        }
+    }
+}
+
 static void draw_disclaimer(void)
 {
-    char line[48];
+    char line[96];
     const char *p = disclaimer;
     int y, used, lines, i;
     const int max_w = 280;
