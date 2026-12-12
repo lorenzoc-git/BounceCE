@@ -11,6 +11,11 @@ convimg.yaml.lst
 # Local CE toolchain install (do not commit)
 CEdev/
 
+# Original Bounce reference and local tooling
+bounce/
+bounce_deconst/
+tools/
+
 # Editor / OS junk
 *~
 .idea/
