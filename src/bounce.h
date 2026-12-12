@@ -79,7 +79,7 @@
 #define PAL_BLACK               6
 
 /* On-screen timing. Set to 0 for a normal build. */
-#define TIMING_TEST 1
+#define TIMING_TEST 0
 
 #if TIMING_TEST
 /* Per-frame phase times on the timing strip, in order of the frame. */
