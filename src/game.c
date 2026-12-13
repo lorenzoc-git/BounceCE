@@ -591,8 +591,9 @@ bool game_step(void)
 
 #define HUD_LIFE_Y 193
 #define HUD_RING_Y 216
-#define HUD_SCORE_X (OFFSET_X + HALF_VIEW * SCALE)
+#define HUD_MARGIN 12
 #define HUD_SCORE_Y (LCD_GAME_H + 6)
+#define HUD_SCORE_RIGHT (OFFSET_X + LCD_GAME_W - HUD_MARGIN)
 /* ui_ring is opaque PAL_UI except for these columns. */
 #define RING_ART_X 8
 #define RING_ART_W 10
@@ -665,6 +666,22 @@ static void build_score_digits(void)
     digits_ready = true;
 }
 
+static int score_width(const char *s)
+{
+    int w = 0;
+
+    if (!digits_ready) {
+        gfx_SetTextScale(SCORE_SCALE, SCORE_SCALE);
+        w = (int)gfx_GetStringWidth(s);
+        gfx_SetTextScale(1, 1);
+        return w;
+    }
+    for (; *s >= '0' && *s <= '9'; s++) {
+        w += digit_adv[*s - '0'];
+    }
+    return w;
+}
+
 static void draw_score(const char *s, int x, int y)
 {
     const char *p;
@@ -700,21 +717,24 @@ static int hud_rings(void)
     return remaining < 0 ? 0 : (remaining > 10 ? 10 : remaining);
 }
 
-/* The score box spans from the outline's left edge to the right of the bar,
- * above the ring row and right of the lives. */
+/* Clear the right-aligned score region (digits plus outline margin). */
 static void fill_score_box(void)
 {
+    const int box_x = HUD_SCORE_RIGHT - 8 * DIGIT_FILL_MAX - SCORE_SCALE;
+
     gfx_SetColor(PAL_UI);
-    gfx_FillRectangle_NoClip(HUD_SCORE_X - SCORE_SCALE, HUD_SCORE_Y - SCORE_SCALE,
-        OFFSET_X + LCD_GAME_W - (HUD_SCORE_X - SCORE_SCALE), DIGIT_H);
+    gfx_FillRectangle_NoClip(box_x, HUD_SCORE_Y - SCORE_SCALE,
+        OFFSET_X + LCD_GAME_W - box_x, DIGIT_H);
 }
 
 static void paint_score(void)
 {
     char buf[24];
+    int x;
 
     sprintf(buf, "%08ld", (long)g.mScore);
-    draw_score(buf, HUD_SCORE_X, HUD_SCORE_Y);
+    x = HUD_SCORE_RIGHT - score_width(buf);
+    draw_score(buf, x, HUD_SCORE_Y);
 }
 
 static void paint_hud(void)
@@ -733,11 +753,11 @@ static void paint_hud(void)
 
     n = hud_lives();
     for (i = 0; i < n; i++) {
-        gfx_TransparentSprite(ui_life, OFFSET_X + 12 + i * 22, HUD_LIFE_Y);
+        gfx_TransparentSprite(ui_life, OFFSET_X + HUD_MARGIN + i * 22, HUD_LIFE_Y);
     }
     n = hud_rings();
     for (i = 0; i < n; i++) {
-        gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, HUD_RING_Y);
+        gfx_TransparentSprite(ui_ring, OFFSET_X + HUD_MARGIN + i * 18, HUD_RING_Y);
     }
     paint_score();
 }
@@ -775,16 +795,17 @@ static void draw_hud(void)
         gfx_SetColor(PAL_UI);
         gfx_FillRectangle_NoClip(OFFSET_X + 2, LCD_GAME_H, 6, bar_area_h);
         for (i = rings; i < shown->rings; i++) {
-            gfx_FillRectangle_NoClip(OFFSET_X + 12 + i * 18 + RING_ART_X, HUD_RING_Y,
+            gfx_FillRectangle_NoClip(OFFSET_X + HUD_MARGIN + i * 18 + RING_ART_X, HUD_RING_Y,
                 RING_ART_W, GFX_LCD_HEIGHT - HUD_RING_Y);
         }
         if (shown->score != g.mScore) {
             /* The visible buffer already has this score; copying is far
              * cheaper than drawing the digits again. */
             if (other->valid && other->score == g.mScore) {
-                gfx_BlitRectangle(gfx_screen, HUD_SCORE_X - SCORE_SCALE,
-                    HUD_SCORE_Y - SCORE_SCALE,
-                    OFFSET_X + LCD_GAME_W - (HUD_SCORE_X - SCORE_SCALE), DIGIT_H);
+                const int box_x = HUD_SCORE_RIGHT - 8 * DIGIT_FILL_MAX - SCORE_SCALE;
+
+                gfx_BlitRectangle(gfx_screen, box_x, HUD_SCORE_Y - SCORE_SCALE,
+                    OFFSET_X + LCD_GAME_W - box_x, DIGIT_H);
             } else {
                 fill_score_box();
                 paint_score();
@@ -855,13 +876,13 @@ static int wrap_next_line(const char *s, int max_w, char *out, int out_max)
     return (int)(p - s);
 }
 
-static void draw_wrapped(const char *s, int x, int y, int max_w)
+static void draw_wrapped(const char *s, int x, int y, int max_w, int max_y)
 {
     char line[96];
     int start_y = y;
     const char *p = s;
 
-    while (*p && start_y < 168) {
+    while (*p && start_y < max_y) {
         int used = wrap_next_line(p, max_w, line, (int)sizeof(line));
         if (used <= 0) {
             break;
@@ -914,7 +935,10 @@ static void draw_front_menu(bool level_bg)
     if (level_bg) {
         paint_hud();
     } else {
-        print_centered("Del: quit   2nd: select", 220);
+        gfx_SetColor(PAL_UI);
+        gfx_FillRectangle_NoClip(OFFSET_X, LCD_GAME_H, LCD_GAME_W,
+            GFX_LCD_HEIGHT - LCD_GAME_H);
+        print_centered_outline("Del: quit   2nd: select", 212, 1);
     }
 }
 
@@ -970,7 +994,8 @@ void game_draw(void)
     gfx_SetTextBGColor(PAL_BLACK);
     gfx_SetTextTransparentColor(PAL_BLACK);
 
-    if (state != ST_PLAYING && state != ST_HIGH_SCORE && state != ST_INSTRUCTIONS) {
+    if (state != ST_PLAYING && state != ST_HIGH_SCORE && state != ST_INSTRUCTIONS
+        && state != ST_PAUSED && state != ST_LEVEL_SELECT && state != ST_MENU) {
         gfx_FillScreen(PAL_BLACK);
     }
 
@@ -982,23 +1007,50 @@ void game_draw(void)
             draw_front_menu(true);
             break;
         case ST_PAUSED:
+            draw_playfield();
             draw_front_menu(false);
             break;
-        case ST_LEVEL_SELECT:
-            print_centered(g_strings[STR_NEW_GAME], 30);
-            for (i = 0; i < best_level && i < 11; i++) {
+        case ST_LEVEL_SELECT: {
+            const int n = best_level < 11 ? best_level : 11;
+            const int row_h = n > 8 ? 12 : 14;
+            const int box_x = 60;
+            const int box_w = 200;
+            const int box_h = n * row_h + 40;
+            const int box_y = (LCD_GAME_H - box_h) / 2;
+            const int text_x = 110;
+            const int text_y0 = box_y + 32;
+
+            blit_menu_background();
+            draw_blue_panel(box_x, box_y, box_w, box_h);
+            print_centered_outline(g_strings[STR_NEW_GAME], box_y + 8, 1);
+            for (i = 0; i < n; i++) {
+                int y = text_y0 + i * row_h;
                 format_pct_u(buf, g_strings[STR_LEVEL], i + 1);
-                print_outlined(buf, 110, 60 + i * 14, 1,
+                if (i == menu_index) {
+                    draw_gem_marker(box_x + 12, y - 2);
+                }
+                print_outlined(buf, text_x, y, 1,
                     i == menu_index ? PAL_BONUS : PAL_TEXT);
             }
-            break;
-        case ST_INSTRUCTIONS:
-            blit_menu_background();
-            print_centered_outline(g_strings[STR_INSTRUCTIONS], 16, 1);
-            draw_wrapped(g_strings[instr_page], 16, 40, 288);
-            print_centered_outline("2nd: next   Clear: back", 174, 1);
             paint_hud();
             break;
+        }
+        case ST_INSTRUCTIONS: {
+            const int panel_w = 296;
+            const int panel_h = 156;
+            const int panel_x = (GFX_LCD_WIDTH - panel_w) / 2;
+            const int panel_y = 18;
+
+            blit_menu_background();
+            draw_blue_panel(panel_x, panel_y, panel_w, panel_h);
+            print_centered_outline(g_strings[STR_INSTRUCTIONS], panel_y + 8, 1);
+            draw_wrapped(g_strings[instr_page], panel_x + 12, panel_y + 28,
+                panel_w - 24, panel_y + panel_h - 24);
+            print_centered_outline("2nd: next   Clear: back",
+                panel_y + panel_h - 18, 1);
+            paint_hud();
+            break;
+        }
         case ST_HIGH_SCORE: {
             const int panel_w = 200;
             const int panel_h = 72;
