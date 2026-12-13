@@ -43,13 +43,6 @@ Transfer **all three** to the calculator (or CEmu). The program will not start w
 | 2nd / Enter | Select menu item |
 | Del | Quit from the menu |
 
-## Project layout
-
-- `src/` — game source (C and asm)
-- `tools/gen_assets.py` — rebuilds level and tile assets from original data
-- `bounce_deconst/` — decompiled J2ME reference (levels, sprites, English strings)
-- `bounce/` — original Bounce resource dump
-
 ## License / credits
 
 Gameplay, levels, and assets originate from Nokia’s Bounce. This is an unofficial fan port for educational use on the TI-84 Plus CE.
