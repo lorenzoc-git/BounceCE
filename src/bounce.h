@@ -225,6 +225,7 @@ bool game_step(void);
 void game_draw(void);
 void game_handle_input(void);
 void game_poll_keys(void);
+bool game_ui_input_pending(void);
 bool game_is_playing(void);
 void save_progress(void);
 void load_progress(void);

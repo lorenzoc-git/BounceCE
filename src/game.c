@@ -35,6 +35,9 @@ static int32_t last_score;
 static bool app_running = true;
 static uint8_t prev_keys[8];
 static uint8_t edge_keys[8];
+/* Held keys stay masked after a press is handled until they are released,
+ * so keypad bounce cannot fire the same menu/cheat action twice. */
+static uint8_t held_mask[8];
 static uint8_t cheat_q[8];
 static uint8_t cheat_qn;
 static save_t save;
@@ -45,24 +48,45 @@ static void build_menu(void);
 void game_poll_keys(void)
 {
     uint8_t i;
-    uint8_t pressed[8];
+    uint8_t rising[8];
 
     for (i = 1; i <= 7; i++) {
         uint8_t cur = (uint8_t)kb_Data[i];
-        pressed[i] = (uint8_t)(cur & ~prev_keys[i]);
-        edge_keys[i] |= pressed[i];
+        uint8_t unmasked;
+
+        held_mask[i] &= cur;
+        unmasked = (uint8_t)(cur & ~held_mask[i]);
+        /* Any sample while down latches until handled — not only rising edges —
+         * so a tap that begins during a long blit still counts if we see it once. */
+        edge_keys[i] |= unmasked;
+        rising[i] = (uint8_t)(unmasked & ~prev_keys[i]);
         prev_keys[i] = cur;
     }
-    /* Queue 7/8/9 so a repeated digit (the final 99) is not collapsed. */
-    if ((pressed[3] & (uint8_t)(kb_Key7 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
+    /* Queue 7/8/9 on rising edges so a repeated digit (the final 99) is kept. */
+    if ((rising[3] & (uint8_t)(kb_Key7 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
         cheat_q[cheat_qn++] = 7;
     }
-    if ((pressed[4] & (uint8_t)(kb_Key8 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
+    if ((rising[4] & (uint8_t)(kb_Key8 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
         cheat_q[cheat_qn++] = 8;
     }
-    if ((pressed[5] & (uint8_t)(kb_Key9 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
+    if ((rising[5] & (uint8_t)(kb_Key9 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
         cheat_q[cheat_qn++] = 9;
     }
+}
+
+bool game_ui_input_pending(void)
+{
+    uint8_t i;
+
+    if (cheat_qn) {
+        return true;
+    }
+    for (i = 1; i <= 7; i++) {
+        if (edge_keys[i]) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool just_pressed(kb_lkey_t key)
@@ -78,6 +102,8 @@ static void clear_key_edges(void)
 
     for (i = 1; i <= 7; i++) {
         edge_keys[i] = 0;
+        /* Ignore still-down keys until release; drop any bounce edge. */
+        held_mask[i] = prev_keys[i];
     }
     cheat_qn = 0;
 }
@@ -365,6 +391,8 @@ bool game_is_playing(void)
 
 void game_handle_input(void)
 {
+    game_poll_keys();
+
     if (state == ST_PLAYING) {
         g.ball.direction = 0;
         if (kb_IsDown(kb_KeyLeft) || kb_IsDown(kb_Key4)) {
@@ -950,6 +978,7 @@ static void draw_front_menu(bool level_bg)
 
     if (level_bg) {
         blit_menu_background();
+        game_poll_keys();
     }
 
     print_centered_outline(g_strings[STR_GAME_NAME], 28, 2);
@@ -961,6 +990,7 @@ static void draw_front_menu(bool level_bg)
         }
         print_outlined(menu_item(i), text_x, y, 1, PAL_TEXT);
     }
+    game_poll_keys();
     gfx_SetTextFGColor(PAL_TEXT);
     gfx_SetTextBGColor(PAL_BLACK);
     if (level_bg) {
@@ -1021,6 +1051,7 @@ void game_draw(void)
     int i;
     char buf[40];
 
+    game_poll_keys();
     gfx_SetTextFGColor(PAL_TEXT);
     gfx_SetTextBGColor(PAL_BLACK);
     gfx_SetTextTransparentColor(PAL_BLACK);
@@ -1040,6 +1071,7 @@ void game_draw(void)
             break;
         case ST_PAUSED:
             draw_playfield();
+            game_poll_keys();
             draw_front_menu(false);
             break;
         case ST_LEVEL_SELECT: {
@@ -1053,6 +1085,7 @@ void game_draw(void)
             const int text_y0 = box_y + 32;
 
             blit_menu_background();
+            game_poll_keys();
             draw_blue_panel(box_x, box_y, box_w, box_h);
             print_centered_outline(g_strings[STR_NEW_GAME], box_y + 8, 1);
             for (i = 0; i < n; i++) {
@@ -1074,6 +1107,7 @@ void game_draw(void)
             const int panel_y = 18;
 
             blit_menu_background();
+            game_poll_keys();
             draw_blue_panel(panel_x, panel_y, panel_w, panel_h);
             print_centered_outline(g_strings[STR_INSTRUCTIONS], panel_y + 8, 1);
             draw_wrapped(g_strings[instr_page], panel_x + 12, panel_y + 28,
@@ -1090,6 +1124,7 @@ void game_draw(void)
             const int panel_y = (LCD_GAME_H - panel_h) / 2;
 
             blit_menu_background();
+            game_poll_keys();
             draw_blue_panel(panel_x, panel_y, panel_w, panel_h);
             sprintf(buf, "%s:", g_strings[STR_HIGH_SCORES]);
             print_centered_outline(buf, panel_y + 12, 2);
@@ -1105,6 +1140,7 @@ void game_draw(void)
             const int panel_y = (LCD_GAME_H - panel_h) / 2;
 
             draw_playfield();
+            game_poll_keys();
             paint_hud();
             draw_blue_panel(panel_x, panel_y, panel_w, panel_h);
             format_pct_u(buf, g_strings[STR_LEVEL_COMPLETED], g.mLevelNum - 1);
@@ -1116,6 +1152,7 @@ void game_draw(void)
         }
         case ST_GAME_OVER:
             draw_playfield();
+            game_poll_keys();
             paint_hud();
             print_centered_outline(g_strings[STR_GAME_OVER], 70, 1);
             if (new_best) {
@@ -1134,4 +1171,5 @@ void game_draw(void)
         default:
             break;
     }
+    game_poll_keys();
 }

@@ -267,6 +267,10 @@ int main(void)
         now = timer_Get(2);
         while ((uint32_t)(now - next_tick) < TICK_32K) {
             game_poll_keys();
+            /* Menus: act on a tap as soon as it is seen, don't wait out the tick. */
+            if (!game_is_playing() && game_ui_input_pending()) {
+                break;
+            }
             now = timer_Get(2);
         }
         game_poll_keys();
@@ -295,6 +299,14 @@ int main(void)
                 break;
             }
         }
+        /* Early menu wake: one input step even if the tick is not due yet. */
+        if (steps == 0 && !game_is_playing() && game_ui_input_pending()) {
+            if (!game_step()) {
+                goto done;
+            }
+            steps = 1;
+            now = timer_Get(2);
+        }
         if (resync) {
             /* The stalled time was never game time; don't fast-forward through it. */
 #if TIMING_TEST
@@ -320,6 +332,7 @@ int main(void)
         TIMING_MARK(TP_STRIP);
 #endif
         gfx_SwapDraw();
+        game_poll_keys();
 
         if (kb_IsDown(kb_KeyDel) && kb_IsDown(kb_KeyClear)) {
             break;
