@@ -32,13 +32,6 @@ Output lands in `bin/`:
 
 Transfer **all three** to the calculator (or CEmu). The program will not start without the AppVars.
 
-After changing sprites or levels:
-
-```bash
-python tools/gen_assets.py
-make gfx
-make
-```
 
 ## Controls
 
