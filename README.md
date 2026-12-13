@@ -11,7 +11,7 @@ The playfield keeps the original 128×96 tile view, drawn at 2× (256×192) and 
 ## Requirements
 
 - [CE C/C++ Toolchain](https://github.com/CE-Programming/toolchain/releases) (`cedev-config` on your `PATH`)
-- Python 3 (only if regenerating assets)
+
 
 ## Build
 
