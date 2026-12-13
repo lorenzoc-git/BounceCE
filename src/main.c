@@ -266,8 +266,10 @@ int main(void)
     while (1) {
         now = timer_Get(2);
         while ((uint32_t)(now - next_tick) < TICK_32K) {
+            game_poll_keys();
             now = timer_Get(2);
         }
+        game_poll_keys();
 #if TIMING_TEST
         timing_begin_frame();
 #endif
@@ -278,6 +280,7 @@ int main(void)
         while ((uint32_t)(now - next_tick) >= TICK_32K && steps < MAX_CATCHUP) {
             uint32_t step_start = now;
 
+            game_poll_keys();
             if (!game_step()) {
                 goto done;
             }

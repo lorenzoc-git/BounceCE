@@ -33,26 +33,53 @@ static int32_t best_score;
 static bool new_best;
 static int32_t last_score;
 static bool app_running = true;
-static kb_lkey_t prev_keys[8];
+static uint8_t prev_keys[8];
+static uint8_t edge_keys[8];
+static uint8_t cheat_q[8];
+static uint8_t cheat_qn;
 static save_t save;
 
 static void build_menu(void);
+
+/* Sample the keypad often; brief taps between game ticks still count. */
+void game_poll_keys(void)
+{
+    uint8_t i;
+    uint8_t pressed[8];
+
+    for (i = 1; i <= 7; i++) {
+        uint8_t cur = (uint8_t)kb_Data[i];
+        pressed[i] = (uint8_t)(cur & ~prev_keys[i]);
+        edge_keys[i] |= pressed[i];
+        prev_keys[i] = cur;
+    }
+    /* Queue 7/8/9 so a repeated digit (the final 99) is not collapsed. */
+    if ((pressed[3] & (uint8_t)(kb_Key7 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
+        cheat_q[cheat_qn++] = 7;
+    }
+    if ((pressed[4] & (uint8_t)(kb_Key8 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
+        cheat_q[cheat_qn++] = 8;
+    }
+    if ((pressed[5] & (uint8_t)(kb_Key9 & 0xFF)) && cheat_qn < (uint8_t)sizeof(cheat_q)) {
+        cheat_q[cheat_qn++] = 9;
+    }
+}
 
 static bool just_pressed(kb_lkey_t key)
 {
     uint8_t group = key >> 8;
     uint8_t bit = key & 0xFF;
-    bool down = (kb_Data[group] & bit) != 0;
-    bool was = (prev_keys[group] & bit) != 0;
-    return down && !was;
+    return (edge_keys[group] & bit) != 0;
 }
 
-static void store_keys(void)
+static void clear_key_edges(void)
 {
     uint8_t i;
+
     for (i = 1; i <= 7; i++) {
-        prev_keys[i] = kb_Data[i];
+        edge_keys[i] = 0;
     }
+    cheat_qn = 0;
 }
 
 static void format_pct_u(char *dst, const char *fmt, int value)
@@ -255,8 +282,8 @@ void game_init(void)
 {
     tiles_init();
     load_progress();
-    kb_Scan();
-    store_keys();
+    game_poll_keys();
+    clear_key_edges();
     state = ST_DISCLAIMER;
     menu_index = 0;
     build_menu();
@@ -363,14 +390,11 @@ void game_handle_input(void)
             menu_index = 0;
             build_menu();
         }
-        if (just_pressed(kb_Key7)) {
-            handle_cheat_key(7);
-        }
-        if (just_pressed(kb_Key8)) {
-            handle_cheat_key(8);
-        }
-        if (just_pressed(kb_Key9)) {
-            handle_cheat_key(9);
+        {
+            uint8_t qi;
+            for (qi = 0; qi < cheat_qn; qi++) {
+                handle_cheat_key(cheat_q[qi]);
+            }
         }
         if (g.mCheat && just_pressed(kb_Key1)) {
             g.mLevelNum--;
@@ -386,7 +410,7 @@ void game_handle_input(void)
             }
             g.mLoadLevelFlag = true;
         }
-        store_keys();
+        clear_key_edges();
         return;
     }
 
@@ -396,14 +420,14 @@ void game_handle_input(void)
             menu_index = 0;
             build_menu();
         }
-        store_keys();
+        clear_key_edges();
         return;
     }
 
     if (just_pressed(kb_KeyDel) && (state == ST_MENU || state == ST_PAUSED)) {
         save_progress();
         app_running = false;
-        store_keys();
+        clear_key_edges();
         return;
     }
 
@@ -477,7 +501,7 @@ void game_handle_input(void)
         }
     }
 
-    store_keys();
+    clear_key_edges();
 }
 
 static void playing_step(void)
@@ -995,7 +1019,8 @@ void game_draw(void)
     gfx_SetTextTransparentColor(PAL_BLACK);
 
     if (state != ST_PLAYING && state != ST_HIGH_SCORE && state != ST_INSTRUCTIONS
-        && state != ST_PAUSED && state != ST_LEVEL_SELECT && state != ST_MENU) {
+        && state != ST_PAUSED && state != ST_LEVEL_SELECT && state != ST_MENU
+        && state != ST_LEVEL_COMPLETE && state != ST_GAME_OVER) {
         gfx_FillScreen(PAL_BLACK);
     }
 
@@ -1066,20 +1091,31 @@ void game_draw(void)
             paint_hud();
             break;
         }
-        case ST_LEVEL_COMPLETE:
+        case ST_LEVEL_COMPLETE: {
+            const int panel_w = 240;
+            const int panel_h = 96;
+            const int panel_x = (GFX_LCD_WIDTH - panel_w) / 2;
+            const int panel_y = (LCD_GAME_H - panel_h) / 2;
+
+            draw_playfield();
+            paint_hud();
+            draw_blue_panel(panel_x, panel_y, panel_w, panel_h);
             format_pct_u(buf, g_strings[STR_LEVEL_COMPLETED], g.mLevelNum - 1);
-            print_centered_outline(buf, 80, 1);
+            print_centered_outline(buf, panel_y + 12, 1);
             sprintf(buf, "%ld", (long)last_score);
-            print_centered(buf, 110);
-            print_centered(g_strings[STR_CONTINUE], 160);
+            print_centered_outline(buf, panel_y + 40, 1);
+            print_centered_outline("2nd: continue", panel_y + panel_h - 22, 1);
             break;
+        }
         case ST_GAME_OVER:
-            print_centered(g_strings[STR_GAME_OVER], 70);
+            draw_playfield();
+            paint_hud();
+            print_centered_outline(g_strings[STR_GAME_OVER], 70, 1);
             if (new_best) {
-                print_centered(g_strings[STR_NEW_HIGH_SCORE], 100);
+                print_centered_outline(g_strings[STR_NEW_HIGH_SCORE], 100, 1);
             }
             sprintf(buf, "%ld", (long)last_score);
-            print_centered(buf, 130);
+            print_centered_outline(buf, 130, 1);
             break;
         case ST_PLAYING:
             draw_playfield();
