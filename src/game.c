@@ -182,7 +182,6 @@ static void draw_gem_marker(int x, int y)
 void add_score(int amount)
 {
     g.mScore += amount;
-    g.mPaintUIFlag = true;
 }
 
 void check_records(void)
@@ -590,34 +589,164 @@ bool game_step(void)
     return true;
 }
 
-static uint8_t hud_redraw;
+#define HUD_LIFE_Y 193
+#define HUD_RING_Y 216
+#define HUD_SCORE_X (OFFSET_X + HALF_VIEW * SCALE)
+#define HUD_SCORE_Y (LCD_GAME_H + 6)
+/* ui_ring is opaque PAL_UI except for these columns. */
+#define RING_ART_X 8
+#define RING_ART_W 10
+
+/* What the HUD in each LCD buffer shows, so a change repaints only its part. */
+typedef struct {
+    bool valid;
+    int8_t lives;
+    int8_t rings;
+    int32_t score;
+} hud_shown_t;
+static hud_shown_t hud_shown[2];
+
+/*
+ * HUD score digits at 2x, cut once from print_outlined. Outlines and fills
+ * are separate so every outline goes under every fill, as print_outlined
+ * draws them; a neighbour's outline must not cover a digit.
+ */
+#define SCORE_SCALE 2
+#define DIGIT_FILL_MAX 16
+#define DIGIT_FILL_H (8 * SCORE_SCALE)
+#define DIGIT_MAX_W (DIGIT_FILL_MAX + SCORE_SCALE * 2)
+#define DIGIT_H (DIGIT_FILL_H + SCORE_SCALE * 2)
+static uint8_t digit_outline_px[10][2 + DIGIT_MAX_W * DIGIT_H];
+static uint8_t digit_fill_px[10][2 + DIGIT_FILL_MAX * DIGIT_FILL_H];
+static uint8_t digit_adv[10];
+static bool digits_ready;
+
+/* Draws in the HUD area, so call it before the HUD is painted over. */
+static void build_score_digits(void)
+{
+    char s[2] = { 0, 0 };
+    const int x = OFFSET_X;
+    const int y = LCD_GAME_H;
+    int i, adv;
+
+    for (i = 0; i < 10; i++) {
+        gfx_sprite_t *outline = (gfx_sprite_t *)digit_outline_px[i];
+        gfx_sprite_t *fill = (gfx_sprite_t *)digit_fill_px[i];
+
+        s[0] = (char)('0' + i);
+        gfx_SetTextScale(SCORE_SCALE, SCORE_SCALE);
+        adv = (int)gfx_GetStringWidth(s);
+        gfx_SetTextScale(1, 1);
+        if (adv > DIGIT_FILL_MAX) {
+            return;
+        }
+        digit_adv[i] = (uint8_t)adv;
+
+        gfx_SetColor(PAL_TRANS);
+        gfx_FillRectangle_NoClip(x, y, DIGIT_MAX_W, DIGIT_H);
+        print_outlined(s, x + SCORE_SCALE, y + SCORE_SCALE, SCORE_SCALE, PAL_TEXT);
+        outline->width = (uint8_t)(adv + SCORE_SCALE * 2);
+        outline->height = DIGIT_H;
+        gfx_GetSprite(outline, x, y);
+
+        gfx_FillRectangle_NoClip(x, y, DIGIT_MAX_W, DIGIT_H);
+        gfx_SetTextScale(SCORE_SCALE, SCORE_SCALE);
+        gfx_SetTextTransparentColor(PAL_TRANS);
+        gfx_SetTextBGColor(PAL_TRANS);
+        gfx_SetTextFGColor(PAL_TEXT);
+        gfx_PrintStringXY(s, x, y);
+        gfx_SetTextTransparentColor(PAL_BLACK);
+        gfx_SetTextBGColor(PAL_BLACK);
+        gfx_SetTextScale(1, 1);
+        fill->width = (uint8_t)adv;
+        fill->height = DIGIT_FILL_H;
+        gfx_GetSprite(fill, x, y);
+    }
+    digits_ready = true;
+}
+
+static void draw_score(const char *s, int x, int y)
+{
+    const char *p;
+    int cx;
+
+    if (!digits_ready) {
+        print_outlined(s, x, y, SCORE_SCALE, PAL_TEXT);
+        return;
+    }
+    cx = x;
+    for (p = s; *p >= '0' && *p <= '9'; p++) {
+        int d = *p - '0';
+        gfx_TransparentSprite_NoClip((gfx_sprite_t *)digit_outline_px[d],
+            cx - SCORE_SCALE, (uint8_t)(y - SCORE_SCALE));
+        cx += digit_adv[d];
+    }
+    cx = x;
+    for (p = s; *p >= '0' && *p <= '9'; p++) {
+        int d = *p - '0';
+        gfx_TransparentSprite_NoClip((gfx_sprite_t *)digit_fill_px[d], cx, (uint8_t)y);
+        cx += digit_adv[d];
+    }
+}
+
+static int hud_lives(void)
+{
+    return g.numLives < 0 ? 0 : (g.numLives > 5 ? 5 : g.numLives);
+}
+
+static int hud_rings(void)
+{
+    int remaining = g.mTotalNumRings - g.numRings;
+    return remaining < 0 ? 0 : (remaining > 10 ? 10 : remaining);
+}
+
+/* The score box spans from the outline's left edge to the right of the bar,
+ * above the ring row and right of the lives. */
+static void fill_score_box(void)
+{
+    gfx_SetColor(PAL_UI);
+    gfx_FillRectangle_NoClip(HUD_SCORE_X - SCORE_SCALE, HUD_SCORE_Y - SCORE_SCALE,
+        OFFSET_X + LCD_GAME_W - (HUD_SCORE_X - SCORE_SCALE), DIGIT_H);
+}
+
+static void paint_score(void)
+{
+    char buf[24];
+
+    sprintf(buf, "%08ld", (long)g.mScore);
+    draw_score(buf, HUD_SCORE_X, HUD_SCORE_Y);
+}
 
 static void paint_hud(void)
 {
-    int i, remaining;
-    char buf[24];
+    int i, n;
     const int bar_area_h = GFX_LCD_HEIGHT - LCD_GAME_H;
 
+    static bool digits_tried;
+
+    if (!digits_tried) {
+        digits_tried = true;
+        build_score_digits();
+    }
     gfx_SetColor(PAL_UI);
     gfx_FillRectangle_NoClip(OFFSET_X, LCD_GAME_H, LCD_GAME_W, bar_area_h);
 
-    for (i = 0; i < g.numLives && i < 5; i++) {
-        gfx_TransparentSprite(ui_life, OFFSET_X + 12 + i * 22, 193);
+    n = hud_lives();
+    for (i = 0; i < n; i++) {
+        gfx_TransparentSprite(ui_life, OFFSET_X + 12 + i * 22, HUD_LIFE_Y);
     }
-    remaining = g.mTotalNumRings - g.numRings;
-    if (remaining < 0) {
-        remaining = 0;
+    n = hud_rings();
+    for (i = 0; i < n; i++) {
+        gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, HUD_RING_Y);
     }
-    for (i = 0; i < remaining && i < 10; i++) {
-        gfx_TransparentSprite(ui_ring, OFFSET_X + 12 + i * 18, 216);
-    }
-    sprintf(buf, "%08ld", (long)g.mScore);
-    print_outlined(buf, OFFSET_X + HALF_VIEW * SCALE, LCD_GAME_H + 6, 2, PAL_TEXT);
+    paint_score();
 }
 
 static void draw_hud(void)
 {
-    int bar_h, bar_area_h;
+    int bar_h, bar_area_h, lives, rings, i;
+    hud_shown_t *shown, *other;
+    uint8_t buf;
 
     bar_area_h = GFX_LCD_HEIGHT - LCD_GAME_H;
     bar_h = 0;
@@ -629,17 +758,43 @@ static void draw_hud(void)
     }
 
     if (g.mPaintUIFlag) {
-        hud_redraw = 2;
+        hud_shown[0].valid = false;
+        hud_shown[1].valid = false;
         g.mPaintUIFlag = false;
     }
 
-    if (hud_redraw) {
+    buf = (&gfx_vbuffer[0][0] == gfx_vram) ? 0 : 1;
+    shown = &hud_shown[buf];
+    other = &hud_shown[buf ^ 1];
+    lives = hud_lives();
+    rings = hud_rings();
+
+    if (!shown->valid || shown->lives != lives || shown->rings < rings) {
         paint_hud();
-        hud_redraw--;
     } else {
         gfx_SetColor(PAL_UI);
         gfx_FillRectangle_NoClip(OFFSET_X + 2, LCD_GAME_H, 6, bar_area_h);
+        for (i = rings; i < shown->rings; i++) {
+            gfx_FillRectangle_NoClip(OFFSET_X + 12 + i * 18 + RING_ART_X, HUD_RING_Y,
+                RING_ART_W, GFX_LCD_HEIGHT - HUD_RING_Y);
+        }
+        if (shown->score != g.mScore) {
+            /* The visible buffer already has this score; copying is far
+             * cheaper than drawing the digits again. */
+            if (other->valid && other->score == g.mScore) {
+                gfx_BlitRectangle(gfx_screen, HUD_SCORE_X - SCORE_SCALE,
+                    HUD_SCORE_Y - SCORE_SCALE,
+                    OFFSET_X + LCD_GAME_W - (HUD_SCORE_X - SCORE_SCALE), DIGIT_H);
+            } else {
+                fill_score_box();
+                paint_score();
+            }
+        }
     }
+    shown->valid = true;
+    shown->lives = (int8_t)lives;
+    shown->rings = (int8_t)rings;
+    shown->score = g.mScore;
 
     if (bar_h > 0) {
         gfx_SetColor(PAL_BONUS);

@@ -65,6 +65,54 @@ static void add_ring(void);
 /* Buffer coordinates are almost always 0..255; dividing there is a table read. */
 static uint8_t div12_tab[256];
 
+/* The tables above as one bit per pixel, bit n = column n, so a collision
+ * test is one AND per row instead of a loop over pixels. */
+static uint16_t small_ball_rows[12];
+static uint16_t large_ball_rows[16];
+/* Triangle rows by flip: bit 0 mirrors x, bit 1 mirrors y. */
+static uint16_t tri_rows[4][12];
+static const uint16_t square_rows[12] = {
+    0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF,
+    0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF
+};
+
+static void build_masks(void)
+{
+    int x, y, f;
+
+    for (y = 0; y < 16; y++) {
+        uint16_t m = 0;
+        for (x = 0; x < 16; x++) {
+            if (LARGE_BALL_DATA[y][x]) {
+                m |= (uint16_t)(1u << x);
+            }
+        }
+        large_ball_rows[y] = m;
+    }
+    for (y = 0; y < 12; y++) {
+        uint16_t m = 0;
+        for (x = 0; x < 12; x++) {
+            if (SMALL_BALL_DATA[y][x]) {
+                m |= (uint16_t)(1u << x);
+            }
+        }
+        small_ball_rows[y] = m;
+    }
+    for (f = 0; f < 4; f++) {
+        for (y = 0; y < 12; y++) {
+            uint16_t m = 0;
+            int ty = (f & 2) ? 11 - y : y;
+            for (x = 0; x < 12; x++) {
+                int tx = (f & 1) ? 11 - x : x;
+                if (TRI_TILE_DATA[ty][tx]) {
+                    m |= (uint16_t)(1u << x);
+                }
+            }
+            tri_rows[f][y] = m;
+        }
+    }
+}
+
 void ball_init(int x, int y, int size)
 {
     Ball *b = &g.ball;
@@ -74,6 +122,7 @@ void ball_init(int x, int y, int size)
         for (i = 0; i < sizeof(div12_tab); i++) {
             div12_tab[i] = (uint8_t)(i / 12u);
         }
+        build_masks();
     }
     memset(b, 0, sizeof(*b));
     b->xPos = x;
@@ -198,7 +247,6 @@ static void add_ring(void)
 {
     add_score(RING_POINTS);
     g.numRings++;
-    g.mPaintUIFlag = true;
 }
 
 static void redirect_ball(int id)
@@ -230,115 +278,70 @@ static void redirect_ball(int id)
     }
 }
 
-static bool square_collide(int row, int col)
+/* rel_x/rel_y: ball corner minus tile corner. Only right shifts are
+ * needed, so the masks never outgrow 16 bits. */
+static bool ball_hits_rows(int rel_x, int rel_y, const uint16_t *tile_rows)
 {
-    Ball *b = &g.ball;
-    int rel_x = b->globalBallX - col * 12;
-    int rel_y = b->globalBallY - row * 12;
-    int x0, x1, y0, y1, x, y;
+    int size = g.ball.mBallSize;
+    const uint16_t *ball_rows = (size == 16) ? large_ball_rows : small_ball_rows;
+    int y, y0, y1;
 
-    if (rel_x >= 0) {
-        x0 = rel_x;
-        x1 = 12;
-    } else {
-        x0 = 0;
-        x1 = b->mBallSize + rel_x;
+    if (rel_x >= 12 || rel_x <= -size || rel_y >= 12 || rel_y <= -size) {
+        return false;
     }
-    if (rel_y >= 0) {
-        y0 = rel_y;
-        y1 = 12;
-    } else {
-        y0 = 0;
-        y1 = b->mBallSize + rel_y;
-    }
-    if (x1 > 12) {
-        x1 = 12;
-    }
+    y0 = (rel_y > 0) ? rel_y : 0;
+    y1 = rel_y + size;
     if (y1 > 12) {
         y1 = 12;
     }
-    for (x = x0; x < x1; x++) {
-        for (y = y0; y < y1; y++) {
-            if (b->mBallSize == 16) {
-                if (LARGE_BALL_DATA[y - rel_y][x - rel_x]) {
-                    return true;
-                }
-            } else if (SMALL_BALL_DATA[y - rel_y][x - rel_x]) {
-                return true;
-            }
+    for (y = y0; y < y1; y++) {
+        unsigned ball = ball_rows[y - rel_y];
+        unsigned tile = tile_rows[y];
+        if (rel_x >= 0) {
+            tile >>= rel_x;
+        } else {
+            ball >>= -rel_x;
+        }
+        if (ball & tile) {
+            return true;
         }
     }
     return false;
 }
 
+static bool square_collide(int row, int col)
+{
+    return ball_hits_rows(g.ball.globalBallX - col * 12,
+        g.ball.globalBallY - row * 12, square_rows);
+}
+
 static bool triangle_collide(int row, int col, int id)
 {
-    Ball *b = &g.ball;
-    int rel_x = b->globalBallX - col * 12;
-    int rel_y = b->globalBallY - row * 12;
-    int flip_x = 0, flip_y = 0;
-    int x0, x1, y0, y1, x, y;
+    int flip;
 
     switch (id) {
         case 30:
         case 34:
-            flip_x = 11;
-            flip_y = 11;
+            flip = 3;
             break;
         case 31:
         case 35:
-            flip_y = 11;
+            flip = 2;
             break;
         case 33:
         case 37:
-            flip_x = 11;
+            flip = 1;
             break;
         default:
+            flip = 0;
             break;
     }
-    if (rel_x >= 0) {
-        x0 = rel_x;
-        x1 = 12;
-    } else {
-        x0 = 0;
-        x1 = b->mBallSize + rel_x;
-    }
-    if (rel_y >= 0) {
-        y0 = rel_y;
-        y1 = 12;
-    } else {
-        y0 = 0;
-        y1 = b->mBallSize + rel_y;
-    }
-    if (x1 > 12) {
-        x1 = 12;
-    }
-    if (y1 > 12) {
-        y1 = 12;
-    }
-    for (x = x0; x < x1; x++) {
-        for (y = y0; y < y1; y++) {
-            int ball_pix;
-            int abs_y = y - flip_y;
-            int abs_x = x - flip_x;
-            if (abs_y < 0) {
-                abs_y = -abs_y;
-            }
-            if (abs_x < 0) {
-                abs_x = -abs_x;
-            }
-            if (b->mBallSize == 16) {
-                ball_pix = LARGE_BALL_DATA[y - rel_y][x - rel_x];
-            } else {
-                ball_pix = SMALL_BALL_DATA[y - rel_y][x - rel_x];
-            }
-            if ((TRI_TILE_DATA[abs_y][abs_x] & ball_pix) != 0) {
-                if (!b->mGroundedFlag) {
-                    redirect_ball(id);
-                }
-                return true;
-            }
+    if (ball_hits_rows(g.ball.globalBallX - col * 12,
+            g.ball.globalBallY - row * 12, tri_rows[flip])) {
+        if (!g.ball.mGroundedFlag) {
+            redirect_ball(id);
         }
+        return true;
     }
     return false;
 }
@@ -478,8 +481,8 @@ static bool test_tile(int row, int col, bool can_move)
                         can_move = false;
                     }
                     add_ring();
-                    TILE_AT(row, col) = (uint16_t)(145 | water);
-                    TILE_AT(row + 1, col) = (uint16_t)(146 | water);
+                    TILE_AT(row, col) = (uint8_t)(145 | water);
+                    TILE_AT(row + 1, col) = (uint8_t)(146 | water);
                 }
             }
             break;
@@ -489,8 +492,8 @@ static bool test_tile(int row, int col, bool can_move)
                     can_move = false;
                 } else {
                     add_ring();
-                    TILE_AT(row, col) = (uint16_t)(146 | water);
-                    TILE_AT(row - 1, col) = (uint16_t)(145 | water);
+                    TILE_AT(row, col) = (uint8_t)(146 | water);
+                    TILE_AT(row - 1, col) = (uint8_t)(145 | water);
                 }
             }
             break;
@@ -503,8 +506,8 @@ static bool test_tile(int row, int col, bool can_move)
                         can_move = false;
                     }
                     add_ring();
-                    TILE_AT(row, col) = (uint16_t)(147 | water);
-                    TILE_AT(row, col + 1) = (uint16_t)(148 | water);
+                    TILE_AT(row, col) = (uint8_t)(147 | water);
+                    TILE_AT(row, col + 1) = (uint8_t)(148 | water);
                 }
             }
             break;
@@ -517,8 +520,8 @@ static bool test_tile(int row, int col, bool can_move)
                         can_move = false;
                     }
                     add_ring();
-                    TILE_AT(row, col) = (uint16_t)(148 | water);
-                    TILE_AT(row, col - 1) = (uint16_t)(147 | water);
+                    TILE_AT(row, col) = (uint8_t)(148 | water);
+                    TILE_AT(row, col - 1) = (uint8_t)(147 | water);
                 }
             }
             break;
@@ -538,15 +541,15 @@ static bool test_tile(int row, int col, bool can_move)
                     can_move = false;
                 }
                 add_ring();
-                TILE_AT(row, col) = (uint16_t)(153 | water);
-                TILE_AT(row + 1, col) = (uint16_t)(154 | water);
+                TILE_AT(row, col) = (uint8_t)(153 | water);
+                TILE_AT(row + 1, col) = (uint8_t)(154 | water);
             }
             break;
         case 22:
             if (thin_collide(row, col, id)) {
                 add_ring();
-                TILE_AT(row, col) = (uint16_t)(154 | water);
-                TILE_AT(row - 1, col) = (uint16_t)(153 | water);
+                TILE_AT(row, col) = (uint8_t)(154 | water);
+                TILE_AT(row - 1, col) = (uint8_t)(153 | water);
             }
             break;
         case 23:
@@ -555,8 +558,8 @@ static bool test_tile(int row, int col, bool can_move)
                     can_move = false;
                 } else {
                     add_ring();
-                    TILE_AT(row, col) = (uint16_t)(155 | water);
-                    TILE_AT(row, col + 1) = (uint16_t)(156 | water);
+                    TILE_AT(row, col) = (uint8_t)(155 | water);
+                    TILE_AT(row, col + 1) = (uint8_t)(156 | water);
                 }
             }
             break;
@@ -566,8 +569,8 @@ static bool test_tile(int row, int col, bool can_move)
                     can_move = false;
                 }
                 add_ring();
-                TILE_AT(row, col) = (uint16_t)(156 | water);
-                TILE_AT(row, col - 1) = (uint16_t)(155 | water);
+                TILE_AT(row, col) = (uint8_t)(156 | water);
+                TILE_AT(row, col - 1) = (uint8_t)(155 | water);
             }
             break;
         case 25: case 27: case 28:

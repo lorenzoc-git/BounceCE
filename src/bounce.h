@@ -169,7 +169,8 @@ typedef struct {
     bool mLeaveGame;
     bool mPaintUIFlag;
 
-    uint16_t *tileMap;
+    /* Tile id | ID_WATER_FLAG | TILE_DIRTY, so every value fits a byte. */
+    uint8_t *tileMap;
     int mTileMapWidth, mTileMapHeight;
     int mTotalNumRings;
     int mNumMoveObj;

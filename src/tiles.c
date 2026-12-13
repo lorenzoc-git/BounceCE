@@ -699,13 +699,18 @@ void playfield_entered(void)
     g.mPaintUIFlag = true;
 }
 
+/* Fixed buffers: the CE allocator never gives freed memory back to the
+ * heap top, so growing maps from level to level would run it dry. */
+static uint8_t map_buf[MAX_MAP_TILES];
+static uint8_t zx7_buf[MAX_LEVEL_ZX7];
+
 bool load_level(int level_num)
 {
     uint8_t handle;
     uint8_t hdr[6];
     uint16_t offset;
     uint8_t meta[9];
-    uint8_t *raw;
+    uint16_t csize;
     int i, w, h, nmo, ntiles;
 
     g.mLoadLevelFlag = false;
@@ -752,62 +757,19 @@ bool load_level(int level_num)
     }
 
     ntiles = w * h;
-    free(g.tileMap);
-    g.tileMap = malloc((size_t)ntiles * sizeof(uint16_t));
-    if (!g.tileMap) {
-        g.mTileMapWidth = 0;
-        g.mTileMapHeight = 0;
+    g.tileMap = NULL;
+    g.mTileMapWidth = 0;
+    g.mTileMapHeight = 0;
+    if (ntiles > MAX_MAP_TILES
+        || ti_Read(&csize, 2, 1, handle) != 1 || csize == 0 || csize > MAX_LEVEL_ZX7
+        || ti_Read(zx7_buf, (size_t)csize, 1, handle) != 1) {
         ti_Close(handle);
         return false;
     }
+    zx7_Decompress(map_buf, zx7_buf);
+    g.tileMap = map_buf;
     g.mTileMapWidth = w;
     g.mTileMapHeight = h;
-
-    raw = (uint8_t *)g.tileMap;
-    {
-        uint16_t csize;
-        uint8_t *comp;
-
-        if (ti_Read(&csize, 2, 1, handle) != 1 || csize == 0) {
-            free(g.tileMap);
-            g.tileMap = NULL;
-            g.mTileMapWidth = 0;
-            g.mTileMapHeight = 0;
-            ti_Close(handle);
-            return false;
-        }
-        if (csize <= (uint16_t)ntiles) {
-            comp = raw + ntiles;
-        } else {
-            comp = (uint8_t *)malloc(csize);
-            if (!comp) {
-                free(g.tileMap);
-                g.tileMap = NULL;
-                g.mTileMapWidth = 0;
-                g.mTileMapHeight = 0;
-                ti_Close(handle);
-                return false;
-            }
-        }
-        if (ti_Read(comp, (size_t)csize, 1, handle) != 1) {
-            if (csize > (uint16_t)ntiles) {
-                free(comp);
-            }
-            free(g.tileMap);
-            g.tileMap = NULL;
-            g.mTileMapWidth = 0;
-            g.mTileMapHeight = 0;
-            ti_Close(handle);
-            return false;
-        }
-        zx7_Decompress(raw, comp);
-        if (csize > (uint16_t)ntiles) {
-            free(comp);
-        }
-    }
-    for (i = ntiles - 1; i >= 0; i--) {
-        g.tileMap[i] = raw[i];
-    }
 
     g.mNumMoveObj = nmo;
     for (i = 0; i < nmo; i++) {
@@ -1207,7 +1169,7 @@ static void update_static_view(void)
         int mr = col_row[col];
         bool changed = !cache_valid;
         bool col_in = mc >= 0 && mc < w;
-        const uint16_t *cell = col_in ? &g.tileMap[mr * w + mc] : NULL;
+        const uint8_t *cell = col_in ? &g.tileMap[mr * w + mc] : NULL;
 
         for (row = 0; row < BUFFER_TILE_HEIGHT; row++, mr++) {
             uint8_t v = 0;
@@ -1277,7 +1239,6 @@ void preload_menu_background(void)
     g.mPaintUIFlag = false;
     render_view();
     /* The frame lives in the existing playfield view. Drop the map. */
-    free(g.tileMap);
     g.tileMap = NULL;
     g.mTileMapWidth = 0;
     g.mTileMapHeight = 0;
