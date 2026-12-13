@@ -12,12 +12,10 @@ The playfield uses a 160×96 view, drawn at 2× (320×192) to fill the calculato
 
 ![Level 3](screenshots/level3.png)
 
-## Requirements
-
-- [CE C/C++ Toolchain](https://github.com/CE-Programming/toolchain/releases) (`cedev-config` on your `PATH`)
-
-
 ## Build
+
+Requirements:
+- [CE C/C++ Toolchain](https://github.com/CE-Programming/toolchain/releases)
 
 From a CE toolchain prompt (`cedev.bat` on Windows, or with `CEdev/bin` on `PATH`):
 
