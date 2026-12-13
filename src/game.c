@@ -410,6 +410,13 @@ void game_handle_input(void)
             }
             g.mLoadLevelFlag = true;
         }
+        /* Phone #: (-) sits where # does on a numpad. */
+        if (g.mCheat && just_pressed(kb_KeyChs)) {
+            g.ball.gravBonusCntr = BONUS_DURATION;
+        }
+        if (g.mCheat && just_pressed(kb_Key5)) {
+            g.mLeaveGame = true;
+        }
         clear_key_edges();
         return;
     }
